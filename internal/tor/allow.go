@@ -29,6 +29,10 @@ func ConfAllowed(key string) bool {
 	if low == "bridge" || strings.HasPrefix(low, "bridge") {
 		return false
 	}
+	switch low {
+	case "hiddenservicedir", "clienttransportplugin", "servertransportplugin":
+		return false
+	}
 	for _, part := range []string{"password", "cookie", "secret", "authenticator"} {
 		if strings.Contains(low, part) {
 			return false
@@ -38,6 +42,9 @@ func ConfAllowed(key string) bool {
 }
 
 // InfoAllowed reports whether a GETINFO key is safe and bounded.
+// Threats: blocks consensus dumps, bridge digests, and hidden-service
+// descriptors. It does not block onions/current, which lists onion
+// addresses this control connection created.
 func InfoAllowed(key string) bool {
 	if !infoKeyRe.MatchString(key) || strings.Contains(key, "..") {
 		return false
@@ -45,8 +52,14 @@ func InfoAllowed(key string) bool {
 	low := strings.ToLower(key)
 	switch low {
 	case "config-text", "ns/all", "desc/all", "md/all", "network-status",
+		"dir/status/all", "dir/server/all",
 		"dir/status-vote/current/consensus",
 		"dir/status-vote/current/consensus-microdesc":
+		return false
+	}
+	if strings.HasPrefix(low, "downloads/bridge") ||
+		strings.HasPrefix(low, "hs/client/desc") ||
+		strings.HasPrefix(low, "hs/service/desc") {
 		return false
 	}
 	for _, part := range []string{"password", "cookie", "secret"} {

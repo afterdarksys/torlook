@@ -97,6 +97,7 @@ func (s *Server) setupRoutes() {
 	v1.GET("/config", s.getConfig)
 	v1.GET("/info", s.getInfo)
 	v1.GET("/events", s.events)
+	v1.GET("/capabilities", s.capabilities)
 	v1.POST("/reload", s.reload)
 	v1.POST("/rotate", s.rotate)
 	v1.POST("/signal", s.signal)

@@ -1,6 +1,7 @@
 package tor
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ func (c *Controller) Conf(key string) (string, error) {
 
 // ControlPasswordSet reports whether HashedControlPassword is non-empty.
 // The hash itself is not returned.
+// Threats: the hash is a control-port secret. This returns a bool only.
 func (c *Controller) ControlPasswordSet() (bool, error) {
 	rep, err := c.call("GETCONF HashedControlPassword", commandTimeout)
 	if err != nil {
@@ -315,4 +317,139 @@ func (c *Controller) infoBody(key string) (string, error) {
 		return "", err
 	}
 	return rep.Data[key], nil
+}
+
+// BridgeCount is the number of Bridge lines. The lines are discarded.
+// Threats: a Bridge line contains an address. This does not return it,
+// store it, or log it. A missing key is zero. Other errors are returned.
+func (c *Controller) BridgeCount() (int, error) {
+	return c.countConf("Bridge")
+}
+
+// TransportPluginCount is the number of ClientTransportPlugin lines.
+// Paths and arguments are discarded.
+func (c *Controller) TransportPluginCount() (int, error) {
+	return c.countConf("ClientTransportPlugin")
+}
+
+// HiddenServiceDirCount is the number of HiddenServiceDir values.
+// The paths are key locations and are discarded.
+func (c *Controller) HiddenServiceDirCount() (int, error) {
+	return c.countConf("HiddenServiceDir")
+}
+
+// BridgeDigestCount is the number of downloads/bridge/bridges lines.
+// The digests are discarded. A 551 or 552 is zero.
+func (c *Controller) BridgeDigestCount() (int, error) {
+	rep, err := c.call("GETINFO downloads/bridge/bridges", commandTimeout)
+	if err != nil {
+		if absentKey(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return countNonEmpty(rep.Data["downloads/bridge/bridges"]), nil
+}
+
+// ORConnCounts reports how many OR connections are CONNECTED and how many
+// are not. Targets are not returned.
+func (c *Controller) ORConnCounts() (connected, other int, err error) {
+	body, err := c.infoBody("orconn-status")
+	if err != nil {
+		if absentKey(err) {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.EqualFold(ParseORConn(line).Status, "CONNECTED") {
+			connected++
+		} else {
+			other++
+		}
+	}
+	return connected, other, nil
+}
+
+// Names returns info/names, events/names, and config/names, capped at 500
+// lines each. These are key names and types, not values.
+func (c *Controller) Names() (info, events, config []string, err error) {
+	info, e1 := c.nameLines("info/names")
+	events, e2 := c.nameLines("events/names")
+	config, e3 := c.nameLines("config/names")
+	if e1 != nil && e2 != nil && e3 != nil {
+		return nil, nil, nil, e1
+	}
+	return info, events, config, nil
+}
+
+// ReadBuildTimeout listens for one BUILDTIMEOUT_SET. d is clamped to 1–15s.
+// The event is not replayed when the subscription starts.
+func (c *Controller) ReadBuildTimeout(d time.Duration) (BuildTimeout, bool, error) {
+	if d < time.Second {
+		d = time.Second
+	}
+	if d > 15*time.Second {
+		d = 15 * time.Second
+	}
+	lines, err := c.ReadEvents([]string{"BUILDTIMEOUT_SET"}, d)
+	if err != nil {
+		return BuildTimeout{}, false, err
+	}
+	for _, line := range lines {
+		if bt, ok := ParseBuildTimeout(line); ok {
+			return bt, true, nil
+		}
+	}
+	return BuildTimeout{}, false, nil
+}
+
+func (c *Controller) countConf(key string) (int, error) {
+	if strings.ContainsAny(key, "\r\n ") || key == "" {
+		return 0, fmt.Errorf("refusing config key")
+	}
+	rep, err := c.call("GETCONF "+key, commandTimeout)
+	if err != nil {
+		if absentKey(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return countNonEmpty(rep.Data[key]), nil
+}
+
+func (c *Controller) nameLines(key string) ([]string, error) {
+	body, err := c.Info(key)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(line) > 200 {
+			line = line[:200]
+		}
+		out = append(out, line)
+		if len(out) >= 500 {
+			break
+		}
+	}
+	return out, nil
+}
+
+func absentKey(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrUnrecognized) {
+		return true
+	}
+	return strings.HasPrefix(err.Error(), "control 551")
 }

@@ -122,31 +122,35 @@ async function loadFindings() {
   const meta = document.querySelector("#summary");
   try {
     const data = await api("/api/v1/findings");
-    meta.textContent = [
+    const summary = [
       "level " + data.level,
       "score " + data.score,
       "circuits " + data.circuits,
       "streams " + data.streams,
       "guards " + data.guards,
       "bootstrap " + data.bootstrap
-    ].join("  ");
+    ];
+    if (data.version_status) summary.push("version " + data.version_status);
+    if (data.consensus && data.consensus.valid_until) summary.push("consensus " + data.consensus.valid_until);
+    meta.textContent = summary.join("  ");
     clear(node);
     const findings = data.findings || [];
     if (findings.length === 0) {
       node.appendChild(el("p", "no findings"));
-      return;
+    } else {
+      findings.forEach((finding) => {
+        const article = document.createElement("article");
+        article.className = "finding " + (finding.severity || "info");
+        const head = document.createElement("header");
+        head.appendChild(el("span", finding.severity));
+        head.appendChild(el("span", finding.id));
+        head.appendChild(el("span", finding.subject));
+        article.appendChild(head);
+        article.appendChild(el("p", finding.detail));
+        node.appendChild(article);
+      });
     }
-    findings.forEach((finding) => {
-      const article = document.createElement("article");
-      article.className = "finding " + (finding.severity || "info");
-      const head = document.createElement("header");
-      head.appendChild(el("span", finding.severity));
-      head.appendChild(el("span", finding.id));
-      head.appendChild(el("span", finding.subject));
-      article.appendChild(head);
-      article.appendChild(el("p", finding.detail));
-      node.appendChild(article);
-    });
+    appendProtocol(node, data);
   } catch (err) {
     meta.textContent = "";
     showError(node, err);
@@ -163,10 +167,13 @@ async function loadCircuits() {
       node.appendChild(el("p", "no circuits"));
       return;
     }
-    addTable(node, ["id", "status", "purpose", "hops", "notes"], circuits.map((c) => [
+    addTable(node, ["id", "status", "purpose", "reason", "conflux", "exit", "hops", "notes"], circuits.map((c) => [
       c.id,
       c.status,
       c.purpose || "",
+      c.reason || "",
+      c.conflux_id || "",
+      [c.exit_nickname, c.exit_consensus].filter(Boolean).join(" "),
       (c.hops || []).map((h) => h.nickname || h.fingerprint).join(", "),
       (c.notes || []).join(" ")
     ]));
@@ -185,12 +192,14 @@ async function loadStreams() {
       node.appendChild(el("p", "no streams"));
       return;
     }
-    addTable(node, ["id", "status", "circuit", "target", "purpose", "notes"], streams.map((s) => [
+    addTable(node, ["id", "status", "circuit", "target", "purpose", "reason", "isolation", "notes"], streams.map((s) => [
       s.id,
       s.status,
       s.circuit_id || "",
       [s.target, s.target_port].filter(Boolean).join(":"),
       s.purpose || "",
+      s.reason || "",
+      isolation(s),
       (s.notes || []).join(" ")
     ]));
   } catch (err) {
@@ -244,6 +253,8 @@ async function loadDebug() {
   const node = document.querySelector("#debug");
   clear(node);
   await Promise.all([
+    section(node, "Status", "/api/v1/status", (data) => "version " + (data.version || "") + " auth " + (data.auth || "") + " control_rtt_ms " + data.control_rtt_ms),
+    section(node, "Capabilities", "/api/v1/capabilities", formatCapabilities),
     section(node, "Bootstrap", "/api/v1/bootstrap", (data) => data.progress + " " + (data.tag || "") + " " + (data.summary || "")),
     section(node, "Listeners", "/api/v1/listeners", (data) => formatListeners(data.listeners)),
     section(node, "Traffic", "/api/v1/traffic", (data) => "read " + data.read + " written " + data.written + " uptime " + data.uptime + " dormant " + data.dormant),
@@ -285,6 +296,77 @@ function formatConfig(values) {
   return Object.keys(values).map((key) => key + "=" + values[key]).join("\n");
 }
 
+function formatCapabilities(data) {
+  return ["info", "events", "config"].map((name) => {
+    const lines = data[name] || [];
+    return name + "\n" + (lines.join("\n") || "(none)");
+  }).join("\n\n");
+}
+
+function isolation(stream) {
+  const parts = [];
+  if (stream.iso_fields) parts.push(stream.iso_fields);
+  if (stream.session_group) parts.push("session " + stream.session_group);
+  if (stream.nym_epoch) parts.push("epoch " + stream.nym_epoch);
+  if (stream.client_protocol) parts.push(stream.client_protocol);
+  if (stream.socks_user) parts.push("socks-user");
+  return parts.join(" ");
+}
+
+function mixLine(mix) {
+  return "user " + mix.user + " dns " + mix.dns + " directory " + mix.directory +
+    " onion_client " + mix.onion_client + " onion_service " + mix.onion_service + " other " + mix.other;
+}
+
+function appendProtocol(node, data) {
+  const lines = [];
+  if (data.version_status) lines.push("version " + data.version_status);
+  if (data.network_liveness) lines.push("liveness " + data.network_liveness);
+  if (data.bootstrap_tag) lines.push("tag " + data.bootstrap_tag);
+  if (data.consensus) {
+    const consensus = data.consensus;
+    lines.push("valid-after " + (consensus.valid_after || "") + "  fresh-until " + (consensus.fresh_until || "") + "  valid-until " + (consensus.valid_until || ""));
+  }
+  if (data.circuit_mix) lines.push("circuits " + mixLine(data.circuit_mix));
+  if (data.stream_mix) lines.push("streams " + mixLine(data.stream_mix));
+  if (lines.length) node.appendChild(el("pre", lines.join("\n")));
+  const reasons = data.reasons || [];
+  if (reasons.length) {
+    node.appendChild(el("h2", "Reasons"));
+    addTable(node, ["kind", "purpose", "reason", "remote", "count"], reasons.map((row) => [
+      row.kind || "", row.purpose || "", row.reason || "", row.remote_reason || "", String(row.count)
+    ]));
+  }
+  const exits = data.exits || [];
+  if (exits.length) {
+    node.appendChild(el("h2", "Exits"));
+    addTable(node, ["nickname", "fingerprint", "consensus", "circuits", "age"], exits.map((row) => [
+      row.nickname || "", row.fingerprint || "", row.consensus || "", String(row.circuits),
+      row.age_seconds == null ? "" : String(row.age_seconds)
+    ]));
+  }
+  const sets = data.conflux || [];
+  if (sets.length) {
+    node.appendChild(el("h2", "Conflux"));
+    addTable(node, ["id", "circuits"], sets.map((set) => [set.id || "", (set.circuits || []).join(" ")]));
+  }
+  if (data.services) {
+    const services = data.services;
+    node.appendChild(el("h2", "Services"));
+    node.appendChild(el("pre", [
+      "use_bridges " + services.use_bridges,
+      "bridges " + services.bridges,
+      "transports " + services.transports,
+      "bridge_digests " + services.bridge_digests,
+      "or_connected " + services.or_connected,
+      "or_other " + services.or_other,
+      "hidden_service_dirs " + services.hidden_service_dirs,
+      "onion_current " + ((services.onion_current || []).join(" ") || "0"),
+      "onion_detached " + ((services.onion_detached || []).join(" ") || "0")
+    ].join("\n")));
+  }
+}
+
 async function loadEvents() {
   const node = document.querySelector("#debug");
   const seconds = document.querySelector("#event-seconds").value || "5";
@@ -298,7 +380,12 @@ async function loadEvents() {
   try {
     const data = await api("/api/v1/events?seconds=" + encodeURIComponent(seconds) + "&types=" + encodeURIComponent(types));
     clear(body);
-    body.appendChild(el("pre", (data.lines || []).join("\n") || "no events"));
+    const records = data.records || [];
+    if (records.length) {
+      body.appendChild(el("pre", records.map((record) => (record.type || "") + " " + (record.raw || "")).join("\n")));
+    } else {
+      body.appendChild(el("pre", (data.lines || []).join("\n") || "no events"));
+    }
   } catch (err) {
     clear(body);
     body.appendChild(el("p", err.message || String(err), "error"));

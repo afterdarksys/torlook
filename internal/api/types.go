@@ -20,12 +20,17 @@ type HopDTO struct {
 }
 
 type CircuitDTO struct {
-	ID          string   `json:"id"`
-	Status      string   `json:"status"`
-	Purpose     string   `json:"purpose,omitempty"`
-	TimeCreated string   `json:"time_created,omitempty"`
-	Hops        []HopDTO `json:"hops"`
-	Notes       []string `json:"notes,omitempty"`
+	ID            string   `json:"id"`
+	Status        string   `json:"status"`
+	Purpose       string   `json:"purpose,omitempty"`
+	TimeCreated   string   `json:"time_created,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	RemoteReason  string   `json:"remote_reason,omitempty"`
+	ConfluxID     string   `json:"conflux_id,omitempty"`
+	ExitNickname  string   `json:"exit_nickname,omitempty"`
+	ExitConsensus string   `json:"exit_consensus,omitempty"`
+	Hops          []HopDTO `json:"hops"`
+	Notes         []string `json:"notes,omitempty"`
 }
 
 type CircuitsResponse struct {
@@ -35,14 +40,21 @@ type CircuitsResponse struct {
 }
 
 type StreamDTO struct {
-	ID         string   `json:"id"`
-	Status     string   `json:"status"`
-	CircuitID  string   `json:"circuit_id,omitempty"`
-	Target     string   `json:"target,omitempty"`
-	TargetPort string   `json:"target_port,omitempty"`
-	Purpose    string   `json:"purpose,omitempty"`
-	SourceAddr string   `json:"source_addr,omitempty"`
-	Notes      []string `json:"notes,omitempty"`
+	ID             string   `json:"id"`
+	Status         string   `json:"status"`
+	CircuitID      string   `json:"circuit_id,omitempty"`
+	Target         string   `json:"target,omitempty"`
+	TargetPort     string   `json:"target_port,omitempty"`
+	Purpose        string   `json:"purpose,omitempty"`
+	SourceAddr     string   `json:"source_addr,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+	RemoteReason   string   `json:"remote_reason,omitempty"`
+	ISOFields      string   `json:"iso_fields,omitempty"`
+	SessionGroup   string   `json:"session_group,omitempty"`
+	NymEpoch       string   `json:"nym_epoch,omitempty"`
+	ClientProtocol string   `json:"client_protocol,omitempty"`
+	SocksUser      bool     `json:"socks_user,omitempty"`
+	Notes          []string `json:"notes,omitempty"`
 }
 
 type StreamsResponse struct {

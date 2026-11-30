@@ -53,15 +53,31 @@ type Hop struct {
 	Nickname    string
 }
 
+// ExitNote is the last hop of one of this client's general circuits,
+// annotated from the local consensus cache. It is not an exit directory.
+type ExitNote struct {
+	Fingerprint string   `json:"fingerprint"`
+	Nickname    string   `json:"nickname,omitempty"`
+	Address     string   `json:"address,omitempty"`
+	ORPort      int      `json:"orport,omitempty"`
+	Flags       []string `json:"flags,omitempty"`
+	Consensus   string   `json:"consensus,omitempty"`
+}
+
 // CircuitInfo is one circuit-status entry.
+// SOCKS_USERNAME and SOCKS_PASSWORD are not stored.
 type CircuitInfo struct {
-	ID          string
-	Status      string
-	Path        []string
-	Hops        []Hop
-	BuildFlags  []string
-	Purpose     string
-	TimeCreated string
+	ID           string
+	Status       string
+	Path         []string
+	Hops         []Hop
+	BuildFlags   []string
+	Purpose      string
+	TimeCreated  string
+	Reason       string
+	RemoteReason string
+	ConfluxID    string
+	Exit         *ExitNote `json:"exit,omitempty"`
 }
 
 // GuardInfo is a guard observed as a circuit's first hop, or from entry-guards.
@@ -76,14 +92,23 @@ type GuardInfo struct {
 }
 
 // StreamInfo is one stream-status entry.
+// SocksUser is true when SOCKS_USERNAME was present. The username and
+// SOCKS_PASSWORD are not stored.
 type StreamInfo struct {
-	ID         string
-	Status     string
-	CircuitID  string
-	Target     string
-	TargetPort string
-	Purpose    string
-	SourceAddr string
+	ID             string
+	Status         string
+	CircuitID      string
+	Target         string
+	TargetPort     string
+	Purpose        string
+	SourceAddr     string
+	Reason         string
+	RemoteReason   string
+	ISOFields      string
+	SessionGroup   string
+	NymEpoch       string
+	ClientProtocol string
+	SocksUser      bool
 }
 
 // Relay is a router-status entry from the consensus cache.

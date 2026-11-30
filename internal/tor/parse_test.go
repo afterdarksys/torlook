@@ -2,6 +2,7 @@ package tor
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -81,17 +82,38 @@ func TestQueryAndAllow(t *testing.T) {
 	if !ConfAllowed("UseBridges") || !ConfAllowed("SafeLogging") {
 		t.Fatal("rejected ordinary keys")
 	}
-	for _, key := range []string{"Bridge", "HashedControlPassword", "CookieAuthFile", "SafeLogging\nGETCONF", "HTTPSProxyAuthenticator"} {
+	for _, key := range []string{"Bridge", "HashedControlPassword", "CookieAuthFile", "SafeLogging\nGETCONF", "HTTPSProxyAuthenticator", "HiddenServiceDir", "ClientTransportPlugin", "ServerTransportPlugin"} {
 		if ConfAllowed(key) {
 			t.Fatalf("allowed %q", key)
+		}
+		_, err := New(Options{}).Conf(key)
+		if err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Fatalf("conf %q: %v", key, err)
 		}
 	}
 	if !InfoAllowed("version") || !InfoAllowed("ns/id/"+strings.Repeat("A", 40)) {
 		t.Fatal("rejected ordinary info")
 	}
-	for _, key := range []string{"config-text", "ns/all", "version\nSIGNAL", "../version", "dir/status-vote/current/consensus"} {
+	for _, key := range []string{
+		"config-text", "ns/all", "version\nSIGNAL", "../version", "dir/status-vote/current/consensus",
+		"downloads/bridge/bridges", "hs/client/desc/id/" + strings.Repeat("ab", 10),
+		"hs/service/desc/id/" + strings.Repeat("cd", 10), "dir/status/all", "dir/server/all",
+	} {
 		if InfoAllowed(key) {
 			t.Fatalf("allowed info %q", key)
+		}
+		_, err := New(Options{}).Info(key)
+		if err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Fatalf("info %q: %v", key, err)
+		}
+	}
+	for _, key := range []string{"onions/current", "consensus/valid-after", "info/names", "config/names", "events/names", "status/version/current", "network-liveness"} {
+		if !InfoAllowed(key) {
+			t.Fatalf("rejected %q", key)
+		}
+		_, err := New(Options{}).Info(key)
+		if err == nil || strings.Contains(err.Error(), "refusing") || !strings.Contains(err.Error(), "not connected") {
+			t.Fatalf("info %q: %v", key, err)
 		}
 	}
 	if SignalAllowed("SHUTDOWN") || SignalAllowed("HALT") || !SignalAllowed("RELOAD") {
@@ -119,6 +141,66 @@ func TestQuoteAndAuthCommand(t *testing.T) {
 	cmd, method, err = c.authCommand()
 	if err != nil || method != "null" || cmd != "AUTHENTICATE" {
 		t.Fatalf("null auth %s %s %v", cmd, method, err)
+	}
+}
+
+func TestParseDropsStreamCredentials(t *testing.T) {
+	fp := strings.Repeat("A", 40)
+	line := "1 FAILED $" + fp + "~a,$" + strings.Repeat("B", 40) + "~b,$" + strings.Repeat("C", 40) + "~c " +
+		"PURPOSE=GENERAL REASON=TIMEOUT REMOTE_REASON=NONE CONFLUX_ID=abc SOCKS_USERNAME=alice SOCKS_PASSWORD=hunter2"
+	c := parseCircuitLine(line)
+	text := fmt.Sprintf("%+v", c)
+	if strings.Contains(text, "alice") || strings.Contains(text, "hunter2") {
+		t.Fatal(text)
+	}
+	if c.Reason != "TIMEOUT" || c.RemoteReason != "NONE" || c.ConfluxID != "abc" {
+		t.Fatalf("%+v", c)
+	}
+
+	s := parseStreamLine(`9 FAILED 3 example.com:443 PURPOSE=USER REASON=END REMOTE_REASON=DONE ISO_FIELDS=SOCKS_USERNAME,DESTPORT SESSION_GROUP=7 NYM_EPOCH=3 CLIENT_PROTOCOL=SOCKS5 SOCKS_USERNAME="alice" SOCKS_PASSWORD=hunter2`)
+	got := fmt.Sprintf("%+v", s)
+	if strings.Contains(got, "alice") || strings.Contains(got, "hunter2") {
+		t.Fatal(got)
+	}
+	if !s.SocksUser || s.ISOFields != "SOCKS_USERNAME,DESTPORT" || s.SessionGroup != "7" || s.NymEpoch != "3" || s.ClientProtocol != "SOCKS5" || s.Reason != "END" {
+		t.Fatalf("%+v", s)
+	}
+
+	raw := `650 STREAM 9 FAILED 3 SOCKS_USERNAME=alice SOCKS_PASSWORD=hunter2 REASON=END`
+	red := RedactLine(raw)
+	if strings.Contains(red, "alice") || strings.Contains(red, "hunter2") || !strings.Contains(red, "SOCKS_USERNAME=[redacted]") || !strings.Contains(red, "SOCKS_PASSWORD=[redacted]") {
+		t.Fatal(red)
+	}
+	orconn := "650 ORCONN 192.0.2.55:9001 CONNECTED ID=$ABCDEF"
+	if RedactLine(orconn) != orconn {
+		t.Fatal(RedactLine(orconn))
+	}
+	rec := ParseEvent(raw)
+	if strings.Contains(rec.Raw, "alice") || strings.Contains(rec.Raw, "hunter2") || rec.Type != "STREAM" {
+		t.Fatalf("%+v", rec)
+	}
+	long := "650 NOTICE " + strings.Repeat("x", 500)
+	if n := len(ParseEvent(long).Raw); n != 400 {
+		t.Fatalf("raw len %d", n)
+	}
+	bt, ok := ParseBuildTimeout("650 BUILDTIMEOUT_SET TIMEOUT_MS=1500 CLOSE_TIMEOUT_MS=2000 CUTOFF_QUANTILE=80")
+	if !ok || bt.TimeoutMS != 1500 || bt.CloseMS != 2000 || bt.Quantile != "80" {
+		t.Fatalf("%+v %v", bt, ok)
+	}
+}
+
+func TestFilterOnionsAndCounts(t *testing.T) {
+	id := "abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx"
+	body := "192.0.2.55\nabcdefghijklmnop\n" + strings.ToUpper(id) + ".onion\n" + id + "\nnot-an-onion\n"
+	got := FilterOnions(body)
+	if len(got) != 1 || got[0] != id+".onion" {
+		t.Fatalf("%#v", got)
+	}
+	if countNonEmpty("") != 0 || countNonEmpty(`""`) != 0 || countNonEmpty(" \n\"\"\n") != 0 {
+		t.Fatal("empty values counted")
+	}
+	if countNonEmpty("obfs4 192.0.2.55:1234\nobfs4 192.0.2.56:1234") != 2 || countNonEmpty("\"\"\nkeep") != 1 {
+		t.Fatal("count")
 	}
 }
 

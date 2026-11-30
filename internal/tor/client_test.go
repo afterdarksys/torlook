@@ -2,23 +2,54 @@ package tor
 
 import (
 	"bufio"
+	"fmt"
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestRefusesSecretsAndSignalsWithoutDialing(t *testing.T) {
-	c := New(Options{})
-	for _, key := range []string{"config-text", "ns/all", "desc/all", "HashedControlPassword"} {
-		if _, err := c.Info(key); err == nil {
-			t.Fatalf("info %s allowed", key)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var dials atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			conn.Close()
+		}
+	}()
+	host, port := splitAddr(t, ln.Addr().String())
+	c := New(Options{Host: host, Port: port, DialTimeout: time.Second})
+	for _, key := range []string{
+		"config-text", "ns/all", "desc/all", "HashedControlPassword",
+		"downloads/bridge/bridges", "hs/client/desc/id/" + strings.Repeat("ab", 10),
+		"hs/service/desc/id/" + strings.Repeat("cd", 10), "dir/status/all", "dir/server/all",
+	} {
+		_, err := c.Info(key)
+		if err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Fatalf("info %s: %v", key, err)
 		}
 	}
-	for _, key := range []string{"HashedControlPassword", "Bridge", "CookieAuthFile"} {
-		if _, err := c.Conf(key); err == nil {
-			t.Fatalf("conf %s allowed", key)
+	for _, key := range []string{"onions/current", "consensus/valid-after", "info/names", "config/names", "events/names", "status/version/current", "network-liveness"} {
+		_, err := c.Info(key)
+		if err == nil || strings.Contains(err.Error(), "refusing") || !strings.Contains(err.Error(), "not connected") {
+			t.Fatalf("info %s: %v", key, err)
+		}
+	}
+	for _, key := range []string{"HashedControlPassword", "Bridge", "CookieAuthFile", "HiddenServiceDir", "ClientTransportPlugin", "ServerTransportPlugin"} {
+		_, err := c.Conf(key)
+		if err == nil || !strings.Contains(err.Error(), "refusing") {
+			t.Fatalf("conf %s: %v", key, err)
 		}
 	}
 	for _, sig := range []string{"SHUTDOWN", "HALT", "DUMP"} {
@@ -31,6 +62,48 @@ func TestRefusesSecretsAndSignalsWithoutDialing(t *testing.T) {
 	}
 	if err := c.Signal("NEWNYM"); err == nil || strings.Contains(err.Error(), "refusing") {
 		t.Fatalf("allowed signal should reach the connection check, got %v", err)
+	}
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("control port accepted %d connections", n)
+	}
+}
+
+func TestCountsDiscardBridgeLines(t *testing.T) {
+	const bridge = "obfs4 192.0.2.55:1234"
+	const path = "/var/lib/tor/hidden_service"
+	addr := serveControl(t, func(cmd string) string {
+		switch cmd {
+		case "GETCONF Bridge":
+			return "250-Bridge=" + bridge + "\r\n250-Bridge=obfs4 192.0.2.56:1234\r\n250 OK\r\n"
+		case "GETCONF HiddenServiceDir":
+			return "250-HiddenServiceDir=" + path + "\r\n250 OK\r\n"
+		case "GETINFO downloads/bridge/bridges":
+			return "551 Not using bridges\r\n"
+		default:
+			return "250 OK\r\n"
+		}
+	})
+	host, port := splitAddr(t, addr)
+	c := New(Options{Host: host, Port: port, DialTimeout: 2 * time.Second})
+	if err := c.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	bridges, err := c.BridgeCount()
+	if err != nil || bridges != 2 {
+		t.Fatalf("bridges %d %v", bridges, err)
+	}
+	dirs, err := c.HiddenServiceDirCount()
+	if err != nil || dirs != 1 {
+		t.Fatalf("dirs %d %v", dirs, err)
+	}
+	digests, err := c.BridgeDigestCount()
+	if err != nil || digests != 0 {
+		t.Fatalf("digests %d %v", digests, err)
+	}
+	got := fmt.Sprintf("%d %d %d %v", bridges, dirs, digests, err)
+	if strings.Contains(got, "192.0.2.55") || strings.Contains(got, path) || strings.Contains(got, "obfs4") {
+		t.Fatal(got)
 	}
 }
 

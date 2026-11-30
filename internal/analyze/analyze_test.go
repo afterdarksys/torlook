@@ -1,6 +1,9 @@
 package analyze
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -188,6 +191,9 @@ func TestInspectBootstrapSkippedWhenDisabled(t *testing.T) {
 	if rep.Level != "none" || rep.Score != 0 {
 		t.Fatalf("info changed level %s score %d", rep.Level, rep.Score)
 	}
+	if hasID(rep, "network-down") {
+		t.Fatal("network-down while DisableNetwork is set")
+	}
 }
 
 func TestInspectDirAndEstablished(t *testing.T) {
@@ -233,6 +239,9 @@ func TestInspectFailedAndNoGeneral(t *testing.T) {
 	if mustFinding(t, rep, "no-general-circuits").Severity != "info" {
 		t.Fatal("no general")
 	}
+	if hasID(rep, "circuit-timeouts") {
+		t.Fatal("empty failure reasons counted as timeouts")
+	}
 }
 
 func TestScoreCap(t *testing.T) {
@@ -244,6 +253,298 @@ func TestScoreCap(t *testing.T) {
 	if rep.Score != 10 || rep.Level != "high" {
 		t.Fatalf("level %s score %d", rep.Level, rep.Score)
 	}
+}
+
+func TestInspectCircuitTimeouts(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	rep := Inspect(Snapshot{
+		BootstrapProgress: -1,
+		Circuits: []tor.CircuitInfo{
+			failedGeneral("1", "TIMEOUT"),
+			failedGeneral("2", "TIMEOUT"),
+			failedGeneral("3", "TIMEOUT"),
+			failedGeneral("4", "DONE"),
+		},
+	}, now)
+	f := mustFinding(t, rep, "circuit-timeouts")
+	if f.Severity != "low" || rep.Level != "low" || rep.Score != 1 {
+		t.Fatalf("level %s score %d finding %+v", rep.Level, rep.Score, f)
+	}
+	if f.Detail != "3 of 4 failed general circuits timed out." {
+		t.Fatal(f.Detail)
+	}
+	if hasID(rep, "circuits-failed") {
+		t.Fatal("circuits-failed below the threshold")
+	}
+	if len(rep.Reasons) != 2 || rep.Reasons[0].Reason != "DONE" || rep.Reasons[1].Count != 3 {
+		t.Fatalf("reasons %+v", rep.Reasons)
+	}
+
+	rep = Inspect(Snapshot{
+		BootstrapProgress: -1,
+		Circuits:          []tor.CircuitInfo{failedGeneral("1", "TIMEOUT"), failedGeneral("2", "TIMEOUT")},
+	}, now)
+	if hasID(rep, "circuit-timeouts") {
+		t.Fatal("two timeouts flagged")
+	}
+
+	rep = Inspect(Snapshot{
+		BootstrapProgress: -1,
+		Circuits: []tor.CircuitInfo{
+			failedGeneral("1", "TIMEOUT"),
+			failedGeneral("2", "TIMEOUT"),
+			failedGeneral("3", "DONE"),
+			failedGeneral("4", "DONE"),
+			failedGeneral("5", "DONE"),
+		},
+	}, now)
+	if hasID(rep, "circuit-timeouts") {
+		t.Fatal("timeouts are not the majority")
+	}
+}
+
+func TestInspectVersionLivenessAndConsensus(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	rep := Inspect(Snapshot{BootstrapProgress: -1, VersionStatus: "obsolete"}, now)
+	f := mustFinding(t, rep, "version-old")
+	if f.Severity != "medium" || f.Detail != "Tor reports this version as obsolete." || rep.Level != "medium" {
+		t.Fatalf("%+v level %s", f, rep.Level)
+	}
+	rep = Inspect(Snapshot{BootstrapProgress: -1, VersionStatus: "unrecommended"}, now)
+	if mustFinding(t, rep, "version-old").Detail != "Tor reports this version as unrecommended." {
+		t.Fatal("unrecommended")
+	}
+	rep = Inspect(Snapshot{BootstrapProgress: -1, VersionStatus: "old"}, now)
+	f = mustFinding(t, rep, "version-old")
+	if f.Severity != "low" || f.Detail != "Tor reports this version as old." || rep.Level != "low" || rep.Score != 1 {
+		t.Fatalf("%+v level %s score %d", f, rep.Level, rep.Score)
+	}
+	for _, status := range []string{"recommended", "new", "new in series", "unknown", ""} {
+		rep = Inspect(Snapshot{BootstrapProgress: -1, VersionStatus: status}, now)
+		if hasID(rep, "version-old") || rep.Level != "none" {
+			t.Fatalf("status %q level %s findings %+v", status, rep.Level, rep.Findings)
+		}
+	}
+
+	rep = Inspect(Snapshot{BootstrapProgress: -1, NetworkLiveness: "down"}, now)
+	f = mustFinding(t, rep, "network-down")
+	if f.Severity != "medium" || rep.Level != "medium" || rep.Score != 2 {
+		t.Fatalf("%+v level %s score %d", f, rep.Level, rep.Score)
+	}
+	rep = Inspect(Snapshot{BootstrapProgress: -1, DisableNetwork: true, NetworkLiveness: "down"}, now)
+	if hasID(rep, "network-down") || rep.Level != "none" {
+		t.Fatalf("disabled network %+v", rep.Findings)
+	}
+	if liveness(" DOWN ") != "down" || liveness("Up") != "up" || liveness("maybe") != "" {
+		t.Fatal("liveness")
+	}
+
+	rep = Inspect(Snapshot{BootstrapProgress: -1, ConsensusValidUntil: "2026-06-01 11:00:00", ConsensusFreshUntil: "2026-06-01 10:00:00"}, now)
+	f = mustFinding(t, rep, "consensus-stale")
+	if f.Severity != "medium" || hasID(rep, "consensus-not-fresh") || !strings.Contains(f.Detail, "2026-06-01 11:00:00") {
+		t.Fatalf("%+v", rep.Findings)
+	}
+	rep = Inspect(Snapshot{BootstrapProgress: -1, ConsensusFreshUntil: "2026-06-01 11:00:00", ConsensusValidUntil: "2026-06-01 13:00:00"}, now)
+	f = mustFinding(t, rep, "consensus-not-fresh")
+	if f.Severity != "info" || rep.Level != "none" || rep.Score != 0 || hasID(rep, "consensus-stale") {
+		t.Fatalf("level %s score %d %+v", rep.Level, rep.Score, rep.Findings)
+	}
+	rep = Inspect(Snapshot{BootstrapProgress: -1, ConsensusValidUntil: "2026-06-01 12:00:00"}, now)
+	if hasID(rep, "consensus-stale") || hasID(rep, "consensus-not-fresh") {
+		t.Fatal("valid-until equal to now is stale")
+	}
+	rep = Inspect(Snapshot{BootstrapProgress: -1, ConsensusValidUntil: "not-a-time", ConsensusFreshUntil: "also-not"}, now)
+	if hasID(rep, "consensus-stale") || hasID(rep, "consensus-not-fresh") {
+		t.Fatal("unparsable consensus time flagged")
+	}
+}
+
+func TestInspectBootstrapTag(t *testing.T) {
+	rep := Inspect(Snapshot{BootstrapProgress: 45, BootstrapTag: "TAG", BootstrapSummary: "summary"}, time.Now())
+	f := mustFinding(t, rep, "bootstrap-incomplete")
+	if f.Detail != "Bootstrap progress is 45, tag TAG (summary)." {
+		t.Fatal(f.Detail)
+	}
+}
+
+func TestInspectConfluxAndOnionService(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	rep := Inspect(Snapshot{
+		BootstrapProgress: -1,
+		Circuits: []tor.CircuitInfo{
+			{ID: "b", Status: "BUILT", Purpose: "GENERAL", ConfluxID: "set1", Hops: three(1)},
+			{ID: "a", Status: "BUILT", Purpose: "GENERAL", ConfluxID: "set1", Hops: three(2)},
+			{ID: "9", Status: "BUILT", Purpose: "HS_CLIENT_REND", ConfluxID: "zset", Hops: three(3)},
+			{ID: "2", Status: "BUILT", Purpose: "HS_CLIENT_REND", ConfluxID: "zset", Hops: three(4)},
+			{ID: "only", Status: "BUILT", Purpose: "GENERAL", ConfluxID: "solo", Hops: three(5)},
+		},
+	}, now)
+	if len(rep.Conflux) != 2 || rep.Conflux[0].ID != "set1" || rep.Conflux[1].ID != "zset" {
+		t.Fatalf("order %+v", rep.Conflux)
+	}
+	f := mustFinding(t, rep, "conflux-set")
+	if f.Severity != "info" || f.Subject != "set1" || f.Detail != "Circuits a, b share this conflux id." {
+		t.Fatalf("%+v", f)
+	}
+	if !hasSubject(rep, "conflux-set", "zset") {
+		t.Fatal("missing second set")
+	}
+	if rep.Level != "none" || rep.Score != 0 {
+		t.Fatalf("info changed level %s score %d", rep.Level, rep.Score)
+	}
+
+	rep = Inspect(Snapshot{
+		BootstrapProgress: -1,
+		Circuits:          []tor.CircuitInfo{{ID: "1", Status: "BUILT", ConfluxID: "solo", Hops: three(1)}},
+	}, now)
+	if hasID(rep, "conflux-set") || len(rep.Conflux) != 0 {
+		t.Fatal("single conflux leg flagged")
+	}
+
+	rep = Inspect(Snapshot{
+		BootstrapProgress: -1,
+		Circuits: []tor.CircuitInfo{
+			{ID: "1", Status: "FAILED", Purpose: "HS_SERVICE_INTRO"},
+			{ID: "2", Status: "FAILED", Purpose: "HS_SERVICE_REND", Reason: "TIMEOUT"},
+			{ID: "3", Status: "FAILED", Purpose: "HS_CLIENT_INTRO", Reason: "TIMEOUT"},
+		},
+	}, now)
+	f = mustFinding(t, rep, "hs-service-failed")
+	if f.Severity != "info" || f.Detail != "Failed onion-service circuits: NONE 1, TIMEOUT 1." {
+		t.Fatalf("%+v", f)
+	}
+	if rep.Level != "none" || rep.Score != 0 {
+		t.Fatalf("level %s score %d", rep.Level, rep.Score)
+	}
+}
+
+func TestInspectPurposeMixAndServices(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	onion := strings.Repeat("a", 56) + ".onion"
+	rep := Inspect(Snapshot{
+		BootstrapProgress: -1,
+		Circuits: []tor.CircuitInfo{
+			{ID: "1", Status: "BUILT", Purpose: "GENERAL", Hops: three(1)},
+			{ID: "2", Status: "BUILT", Purpose: "", Hops: three(2)},
+			{ID: "3", Status: "BUILT", Purpose: "DNS_REQUEST", Hops: three(3)},
+			{ID: "4", Status: "BUILT", Purpose: "DIR_FETCH", Hops: three(4)},
+			{ID: "5", Status: "BUILT", Purpose: "HS_CLIENT_INTRO", Hops: three(5)},
+			{ID: "6", Status: "BUILT", Purpose: "HS_SERVICE_REND", Hops: three(6)},
+			{ID: "7", Status: "BUILT", Purpose: "MEASURE", Hops: three(7)},
+		},
+		Streams: []tor.StreamInfo{
+			{ID: "1", Purpose: "USER"},
+			{ID: "2", Purpose: ""},
+			{ID: "3", Purpose: "GENERAL"},
+			{ID: "4", Purpose: "DNS"},
+		},
+		UseBridges:   true,
+		BridgeCount:  2,
+		OnionCurrent: []string{onion},
+	}, now)
+	if rep.CircuitMix == nil || rep.CircuitMix.User != 2 || rep.CircuitMix.DNS != 1 || rep.CircuitMix.Directory != 1 || rep.CircuitMix.OnionClient != 1 || rep.CircuitMix.OnionService != 1 || rep.CircuitMix.Other != 1 {
+		t.Fatalf("circuit mix %+v", rep.CircuitMix)
+	}
+	if rep.StreamMix == nil || rep.StreamMix.User != 2 || rep.StreamMix.Other != 1 || rep.StreamMix.DNS != 1 {
+		t.Fatalf("stream mix %+v", rep.StreamMix)
+	}
+	if rep.Services == nil || !rep.Services.UseBridges || rep.Services.Bridges != 2 || rep.Services.HiddenServiceDirs != 0 {
+		t.Fatalf("services %+v", rep.Services)
+	}
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, banned := range []string{"192.0.2.55", "obfs4", "/var/lib/tor", "hunter2", "alice"} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("report contains %s", banned)
+		}
+	}
+	if !strings.Contains(text, `"bridges":2`) || !strings.Contains(text, onion) || !strings.Contains(text, `"hidden_service_dirs":0`) {
+		t.Fatal(text)
+	}
+
+	empty := Inspect(Snapshot{BootstrapProgress: -1}, now)
+	if empty.Services != nil || empty.CircuitMix != nil || empty.StreamMix != nil {
+		t.Fatal("empty snapshot published protocol blocks")
+	}
+	raw, err = json.Marshal(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "services") || strings.Contains(string(raw), "circuit_mix") {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestAnnotateExits(t *testing.T) {
+	rawID := bytes.Repeat([]byte{0x11}, 20)
+	ident := base64.StdEncoding.EncodeToString(rawID)
+	body := "r ExitNode " + ident + " " + ident + " 2024-01-02 03:04:05 192.0.2.20 9001 0\n" +
+		"s Fast Exit Running Valid\n"
+	relay, ok := tor.ParseRelayStatus(body)
+	if !ok {
+		t.Fatal("relay status")
+	}
+	known := relay.Fingerprint
+	src := &noteSrc{body: body, match: "ns/id/" + known}
+	circuits := []tor.CircuitInfo{
+		{ID: "hs", Status: "BUILT", Purpose: "HS_CLIENT_REND", Hops: three(1)},
+		{ID: "one", Status: "BUILT", Purpose: "GENERAL", Hops: []tor.Hop{{Fingerprint: fp(2)}}},
+		{ID: "low", Status: "BUILT", Purpose: "general", Hops: three(3)},
+		{ID: "ok", Status: "BUILT", Purpose: "GENERAL", Hops: []tor.Hop{{Fingerprint: fp(4)}, {Fingerprint: fp(5)}, {Fingerprint: known, Nickname: "kept"}}},
+	}
+	AnnotateExits(src, circuits)
+	if circuits[0].Exit != nil || circuits[1].Exit != nil || circuits[2].Exit != nil {
+		t.Fatalf("annotated non-exit %+v", circuits)
+	}
+	if src.calls != 1 || circuits[3].Exit == nil || circuits[3].Exit.Consensus != "in" || circuits[3].Exit.Address != "192.0.2.20" || circuits[3].Exit.Nickname != "kept" {
+		t.Fatalf("calls %d exit %+v", src.calls, circuits[3].Exit)
+	}
+
+	var many []tor.CircuitInfo
+	for i := 0; i < 8; i++ {
+		many = append(many, tor.CircuitInfo{ID: fmt.Sprint(i), Status: "BUILT", Purpose: "GENERAL", Hops: three(i + 1)})
+	}
+	ninth := tor.CircuitInfo{ID: "new", Status: "BUILT", Purpose: "GENERAL", Hops: three(50)}
+	again := tor.CircuitInfo{ID: "again", Status: "BUILT", Purpose: "GENERAL", Hops: three(1)}
+	many = append(many, ninth, again)
+	src = &noteSrc{}
+	AnnotateExits(src, many)
+	if src.calls != 8 {
+		t.Fatalf("lookups %d", src.calls)
+	}
+	if many[8].Exit != nil {
+		t.Fatal("ninth fingerprint annotated")
+	}
+	if many[9].Exit == nil || many[9].Exit != many[0].Exit {
+		t.Fatal("seen fingerprint was not reused")
+	}
+}
+
+func failedGeneral(id, reason string) tor.CircuitInfo {
+	return tor.CircuitInfo{ID: id, Status: "FAILED", Purpose: "GENERAL", Reason: reason}
+}
+
+type noteSrc struct {
+	body  string
+	match string
+	calls int
+}
+
+func (s *noteSrc) AuthMethod() string                      { return "password" }
+func (s *noteSrc) GetCircuits() ([]tor.CircuitInfo, error) { return nil, nil }
+func (s *noteSrc) GetStreams() ([]tor.StreamInfo, error)   { return nil, nil }
+func (s *noteSrc) GetGuards() ([]tor.GuardInfo, error)     { return nil, nil }
+func (s *noteSrc) Conf(string) (string, error)             { return "", nil }
+func (s *noteSrc) ControlPasswordSet() (bool, error)       { return true, nil }
+func (s *noteSrc) Info(key string) (string, error) {
+	s.calls++
+	if s.match != "" && key == s.match {
+		return s.body, nil
+	}
+	return "", tor.ErrUnrecognized
 }
 
 func three(n int) []tor.Hop {

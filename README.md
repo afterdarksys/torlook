@@ -59,6 +59,7 @@ torlook analyze status
 torlook search moria1
 torlook search $0123456789ABCDEF0123456789ABCDEF01234567
 torlook debug events --seconds 5 --types NOTICE,WARN,ERR
+torlook debug events --json --seconds 5 --types CIRC,STREAM,BUILDTIMEOUT_SET
 torlook debug info version
 torlook debug conf
 torlook debug conf SocksPort
@@ -66,11 +67,13 @@ torlook debug bootstrap
 torlook debug listeners
 torlook debug orconns
 torlook debug mappings
+torlook debug names
+torlook debug cbt
 torlook debug signal NEWNYM
 torlook server --host 127.0.0.1 --port 8080 --api-key replace-me
 ```
 
-`analyze circuits` and `analyze streams` take `-v` to print the path or target. `debug events` waits at most 60 seconds and at most 8 event types. `debug signal` accepts `NEWNYM`, `RELOAD`, and `CLEARDNSCACHE`.
+`analyze circuits` and `analyze streams` take `-v` to print the path or the isolation fields. Circuit lines include a close reason and conflux id when Tor sent them. `debug events` waits at most 60 seconds and at most 8 event types. `--json` prints one object per event. `debug names` lists info, event, and config names. `debug cbt` listens up to 15 seconds for one `BUILDTIMEOUT_SET`. Subscribing does not replay the current timeout. `debug signal` accepts `NEWNYM`, `RELOAD`, and `CLEARDNSCACHE`.
 
 `--host`, `--port`, and `--api-key` on `server` apply only when you pass them.
 
@@ -90,10 +93,10 @@ curl -H "X-API-Key: replace-me" -H "Content-Type: application/json" \
 | Method | Path | |
 | --- | --- | --- |
 | GET | `/health` | Process up. `tor_connected` is false when the control port is down. |
-| GET | `/api/v1/circuits` | Circuits, with notes |
-| GET | `/api/v1/streams` | Streams, with notes |
+| GET | `/api/v1/circuits` | Circuits, with reason, conflux id, exit note, and notes |
+| GET | `/api/v1/streams` | Streams, with reason, isolation fields, and notes. A SOCKS username is a boolean, not the value |
 | GET | `/api/v1/guards` | Guards, annotated from the local consensus when bridges are off |
-| GET | `/api/v1/status` | Version, auth method, bootstrap, traffic |
+| GET | `/api/v1/status` | Version, auth method, bootstrap, traffic, `control_rtt_ms` |
 | GET | `/api/v1/version` | Tor version |
 | GET | `/api/v1/analyze` | Findings. `/findings` is the same report |
 | GET | `/api/v1/search?q=` | One nickname or 40-hex fingerprint |
@@ -104,13 +107,14 @@ curl -H "X-API-Key: replace-me" -H "Content-Type: application/json" \
 | GET | `/api/v1/mappings` | Address mappings, capped at 200 lines |
 | GET | `/api/v1/config?keys=` | Allowlisted GETCONF. Empty `keys` is the standard set |
 | GET | `/api/v1/info?key=` | One allowlisted GETINFO key |
-| GET | `/api/v1/events?seconds=&types=` | Control events, 1–60 seconds |
+| GET | `/api/v1/events?seconds=&types=` | Control events, 1–60 seconds. `records` repeats each line with a 400-character raw field |
+| GET | `/api/v1/capabilities` | `info/names`, `events/names`, and `config/names`, capped at 500 lines |
 | POST | `/api/v1/reload` | `SIGNAL RELOAD` |
 | POST | `/api/v1/rotate` | `SIGNAL NEWNYM` |
 | POST | `/api/v1/signal` | JSON `{"name":"NEWNYM"}`. Also `RELOAD` and `CLEARDNSCACHE` |
 | POST | `/api/v1/circuits/:id/close` | Close one circuit. `id` is digits only |
 
-Refused before the control port is dialed: `SHUTDOWN`, `HALT`, `GETINFO config-text`, `GETCONF HashedControlPassword`, bridge lines, and any key outside the allowlists. There is no raw command endpoint.
+Refused before the control port is dialed: `SHUTDOWN`, `HALT`, `GETINFO config-text`, `downloads/bridge`, `hs/client/desc`, `hs/service/desc`, `dir/status/all`, `dir/server/all`, `GETCONF HashedControlPassword`, `HiddenServiceDir`, `ClientTransportPlugin`, `ServerTransportPlugin`, bridge lines, and any key outside the allowlists. There is no raw command endpoint. Bridge lines, transport arguments, and hidden-service directories are counted and not printed.
 
 ## Tests
 

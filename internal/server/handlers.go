@@ -47,6 +47,7 @@ func (s *Server) getCircuits(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, api.CircuitsResponse{Error: err.Error()})
 		return
 	}
+	analyze.AnnotateExits(ctrl, circuits)
 	now := time.Now()
 	dtos := make([]api.CircuitDTO, 0, len(circuits))
 	for _, circuit := range circuits {
@@ -58,10 +59,17 @@ func (s *Server) getCircuits(c *gin.Context) {
 		for _, n := range analyze.CircuitNotes(circuit, now) {
 			notes = append(notes, n.Severity+": "+n.Detail)
 		}
-		dtos = append(dtos, api.CircuitDTO{
+		dto := api.CircuitDTO{
 			ID: circuit.ID, Status: circuit.Status, Purpose: circuit.Purpose,
-			TimeCreated: circuit.TimeCreated, Hops: hops, Notes: notes,
-		})
+			TimeCreated: circuit.TimeCreated, Reason: circuit.Reason,
+			RemoteReason: circuit.RemoteReason, ConfluxID: circuit.ConfluxID,
+			Hops: hops, Notes: notes,
+		}
+		if circuit.Exit != nil {
+			dto.ExitNickname = circuit.Exit.Nickname
+			dto.ExitConsensus = circuit.Exit.Consensus
+		}
+		dtos = append(dtos, dto)
 	}
 	c.JSON(http.StatusOK, api.CircuitsResponse{Success: true, Circuits: dtos})
 }
@@ -86,7 +94,10 @@ func (s *Server) getStreams(c *gin.Context) {
 		dtos = append(dtos, api.StreamDTO{
 			ID: stream.ID, Status: stream.Status, CircuitID: stream.CircuitID,
 			Target: stream.Target, TargetPort: stream.TargetPort, Purpose: stream.Purpose,
-			SourceAddr: stream.SourceAddr, Notes: notes,
+			SourceAddr: stream.SourceAddr, Reason: stream.Reason, RemoteReason: stream.RemoteReason,
+			ISOFields: stream.ISOFields, SessionGroup: stream.SessionGroup,
+			NymEpoch: stream.NymEpoch, ClientProtocol: stream.ClientProtocol,
+			SocksUser: stream.SocksUser, Notes: notes,
 		})
 	}
 	c.JSON(http.StatusOK, api.StreamsResponse{Success: true, Streams: dtos})
@@ -119,7 +130,9 @@ func (s *Server) getStatus(c *gin.Context) {
 		return
 	}
 	defer ctrl.Close()
+	started := time.Now()
 	version, err := ctrl.GetVersion()
+	rtt := time.Since(started).Milliseconds()
 	if err != nil {
 		c.JSON(http.StatusBadGateway, api.ErrorResponse{Error: err.Error()})
 		return
@@ -134,6 +147,7 @@ func (s *Server) getStatus(c *gin.Context) {
 		"success": true, "version": version, "auth": ctrl.AuthMethod(),
 		"bootstrap": progress, "tag": tag, "summary": summary,
 		"read": read, "written": written, "uptime": uptime, "dormant": dormant,
+		"control_rtt_ms": rtt,
 	})
 }
 
@@ -336,7 +350,36 @@ func (s *Server) events(c *gin.Context) {
 	if lines == nil {
 		lines = []string{}
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "lines": lines})
+	shown := make([]string, len(lines))
+	records := make([]tor.EventRecord, len(lines))
+	for i, line := range lines {
+		shown[i] = tor.RedactLine(line)
+		records[i] = tor.ParseEvent(line)
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "lines": shown, "records": records})
+}
+
+func (s *Server) capabilities(c *gin.Context) {
+	ctrl, ok := s.open(c)
+	if !ok {
+		return
+	}
+	defer ctrl.Close()
+	info, events, config, err := ctrl.Names()
+	if err != nil {
+		c.JSON(http.StatusBadGateway, api.ErrorResponse{Error: err.Error()})
+		return
+	}
+	if info == nil {
+		info = []string{}
+	}
+	if events == nil {
+		events = []string{}
+	}
+	if config == nil {
+		config = []string{}
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "info": info, "events": events, "config": config})
 }
 
 func (s *Server) reload(c *gin.Context) {

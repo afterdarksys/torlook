@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -12,9 +13,11 @@ import (
 
 func init() {
 	rootCmd.AddCommand(debugCmd)
-	debugCmd.AddCommand(eventsCmd, infoCmd, confCmd, bootstrapCmd, listenersCmd, orconnsCmd, mappingsCmd, signalCmd)
+	debugCmd.AddCommand(eventsCmd, infoCmd, confCmd, bootstrapCmd, listenersCmd, orconnsCmd, mappingsCmd, signalCmd, namesCmd, cbtCmd)
 	eventsCmd.Flags().Int("seconds", 5, "how long to listen, from 1 to 60")
 	eventsCmd.Flags().String("types", "NOTICE,WARN,ERR", "comma-separated event names, at most 8")
+	eventsCmd.Flags().Bool("json", false, "print one JSON object per event")
+	cbtCmd.Flags().Int("seconds", 3, "how long to listen, from 1 to 15")
 }
 
 var debugCmd = &cobra.Command{
@@ -41,8 +44,17 @@ var eventsCmd = &cobra.Command{
 			fmt.Println("no events")
 			return nil
 		}
+		asJSON, _ := cmd.Flags().GetBool("json")
 		for _, line := range lines {
-			fmt.Println(line)
+			if asJSON {
+				raw, err := json.Marshal(tor.ParseEvent(line))
+				if err != nil {
+					return err
+				}
+				fmt.Println(string(raw))
+				continue
+			}
+			fmt.Println(tor.RedactLine(line))
 		}
 		return nil
 	},
@@ -213,6 +225,60 @@ var signalCmd = &cobra.Command{
 		fmt.Println("ok")
 		return nil
 	},
+}
+
+var namesCmd = &cobra.Command{
+	Use:   "names",
+	Short: "List info, event, and config names",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctrl, err := connect()
+		if err != nil {
+			return err
+		}
+		defer ctrl.Close()
+		info, events, config, err := ctrl.Names()
+		if err != nil {
+			return err
+		}
+		printNameSection("info", info)
+		printNameSection("events", events)
+		printNameSection("config", config)
+		return nil
+	},
+}
+
+var cbtCmd = &cobra.Command{
+	Use:   "cbt",
+	Short: "Listen for one circuit build timeout event",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		seconds, _ := cmd.Flags().GetInt("seconds")
+		ctrl, err := connect()
+		if err != nil {
+			return err
+		}
+		defer ctrl.Close()
+		bt, ok, err := ctrl.ReadBuildTimeout(time.Duration(seconds) * time.Second)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fmt.Println("subscribing does not replay the current value")
+			return nil
+		}
+		fmt.Printf("timeout_ms %d\nclose_ms %d\ncutoff_quantile %s\n", bt.TimeoutMS, bt.CloseMS, empty(bt.Quantile))
+		return nil
+	},
+}
+
+func printNameSection(title string, lines []string) {
+	fmt.Println(title)
+	if len(lines) == 0 {
+		fmt.Println("  (none)")
+		return
+	}
+	for _, line := range lines {
+		fmt.Printf("  %s\n", line)
+	}
 }
 
 func splitCSV(s string) []string {

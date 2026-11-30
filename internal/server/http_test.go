@@ -101,6 +101,14 @@ func TestRefusedKeysDoNotDial(t *testing.T) {
 		{http.MethodGet, "/api/v1/info?key=config-text", ""},
 		{http.MethodPost, "/api/v1/signal", `{"name":"SHUTDOWN"}`},
 		{http.MethodPost, "/api/v1/circuits/abc/close", ""},
+		{http.MethodGet, "/api/v1/info?key=downloads/bridge/bridges", ""},
+		{http.MethodGet, "/api/v1/info?key=hs/client/desc/id/abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx", ""},
+		{http.MethodGet, "/api/v1/info?key=hs/service/desc/id/abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx", ""},
+		{http.MethodGet, "/api/v1/info?key=dir/server/all", ""},
+		{http.MethodGet, "/api/v1/info?key=dir/status/all", ""},
+		{http.MethodGet, "/api/v1/config?keys=HiddenServiceDir", ""},
+		{http.MethodGet, "/api/v1/config?keys=ClientTransportPlugin", ""},
+		{http.MethodGet, "/api/v1/config?keys=ServerTransportPlugin", ""},
 	}
 	for _, tc := range checks {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
@@ -146,8 +154,10 @@ func TestWebFilesArePlain(t *testing.T) {
 			js = text
 		}
 	}
-	if !strings.Contains(js, "tor_connected") || !strings.Contains(js, "findings") {
-		t.Fatal("app.js does not use tor_connected and findings")
+	for _, need := range []string{"tor_connected", "findings", "control_rtt_ms", "/api/v1/capabilities", "socks-user"} {
+		if !strings.Contains(js, need) {
+			t.Fatalf("app.js missing %s", need)
+		}
 	}
 	if strings.Contains(js, "innerHTML") {
 		t.Fatal("app.js uses innerHTML")
