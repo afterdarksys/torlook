@@ -1,147 +1,75 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TorLook Analytics</title>
-    <!-- Use a modern font -->
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css">
-    <meta name="description" content="Advanced Web Dashboard for TorLook Analytics">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>torlook</title>
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-    <div class="app-container">
-        <!-- Sidebar / Nav -->
-        <nav class="sidebar glass-panel">
-            <div class="logo">
-                <div class="logo-icon"></div>
-                <h1>TorLook</h1>
-            </div>
-            <ul class="nav-links">
-                <li class="active"><a href="#">Dashboard</a></li>
-                <li><a href="#">Circuits</a></li>
-                <li><a href="#">Guards</a></li>
-            </ul>
-            <div class="status-indicator">
-                <span class="pulse checking" id="tor-status-dot"></span>
-                <span id="tor-status-text">Connecting...</span>
-            </div>
-            
-            <div class="api-key-input">
-                <label for="apikey-input">API Key</label>
-                <input type="password" id="apikey-input" placeholder="Enter API Key">
-                <button id="save-key-btn">Save</button>
-            </div>
-        </nav>
-
-        <!-- Main Content -->
-        <main class="main-content">
-            <header>
-                <h2>System Overview</h2>
-                <div class="header-actions">
-                    <button class="btn-primary" id="refresh-btn">Refresh Data</button>
-                </div>
-            </header>
-
-            <!-- Active Streams Panel (Full Width) -->
-            <div class="glass-panel table-container" style="margin-bottom: 2rem;">
-                <div class="panel-header">
-                    <h3>Application Streams</h3>
-                    <span class="kpi-subtitle">Active requests coursing through Tor</span>
-                </div>
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>ID</th>
-                            <th>Target</th>
-                            <th>Status</th>
-                            <th>Circuit ID</th>
-                            <th>Source App</th>
-                            <th>Risk Flags</th>
-                        </tr>
-                    </thead>
-                    <tbody id="streams-tbody">
-                        <tr><td colspan="6" class="text-center">Loading streams...</td></tr>
-                    </tbody>
-                </table>
-            </div>
-
-            <!-- KPI Cards -->
-            <section class="kpi-grid">
-                <div class="kpi-card glass-panel" id="risk-card">
-                    <h3>Overall Risk</h3>
-                    <div class="kpi-value warning" id="kpi-risk-score">--</div>
-                    <p class="kpi-subtitle" id="kpi-risk-level">Analyzing...</p>
-                </div>
-                <div class="kpi-card glass-panel">
-                    <h3>Active Circuits</h3>
-                    <div class="kpi-value" id="kpi-circuits">--</div>
-                    <p class="kpi-subtitle">Total multi-hop paths</p>
-                </div>
-                <div class="kpi-card glass-panel">
-                    <h3>Guard Nodes</h3>
-                    <div class="kpi-value" id="kpi-guards">--</div>
-                    <p class="kpi-subtitle">Entry points discovered</p>
-                </div>
-            </section>
-
-            <!-- Detailed Views -->
-            <div class="details-grid">
-                <!-- Circuits Table -->
-                <div class="glass-panel table-container">
-                    <div class="panel-header">
-                        <h3>Active Circuits</h3>
-                    </div>
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>ID</th>
-                                <th>Status</th>
-                                <th>Path Length</th>
-                                <th>Purpose</th>
-                                <th>Time Created</th>
-                                <th>Risk Flags</th>
-                            </tr>
-                        </thead>
-                        <tbody id="circuits-tbody">
-                            <tr><td colspan="6" class="text-center">Loading circuits...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-
-                <!-- Guards Table -->
-                <div class="glass-panel table-container">
-                    <div class="panel-header">
-                        <h3>Guard Nodes</h3>
-                    </div>
-                    <table class="data-table">
-                        <thead>
-                            <tr>
-                                <th>Nickname</th>
-                                <th>Fingerprint</th>
-                                <th>IP Address</th>
-                                <th>First Seen</th>
-                                <th>Status</th>
-                            </tr>
-                        </thead>
-                        <tbody id="guards-tbody">
-                            <tr><td colspan="5" class="text-center">Loading guard nodes...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-
-            <section class="bottom-panel glass-panel">
-                <h3>Analysis Recommendations</h3>
-                <ul id="recommendations-list" class="recs-list">
-                    <li>Waiting for analysis data...</li>
-                </ul>
-            </section>
-        </main>
+  <header class="top">
+    <div>
+      <strong>torlook</strong>
+      <span id="tor-dot" data-state="unknown"></span>
+      <span id="tor-label">checking control port</span>
     </div>
-
-    <!-- Modals & Scripts -->
-    <div id="error-toast" class="toast hidden"></div>
-    <script src="/static/app.js"></script>
+    <form id="key-form">
+      <label for="api-key">API key</label>
+      <input id="api-key" type="password" autocomplete="off">
+      <button type="submit">Save</button>
+    </form>
+  </header>
+  <nav>
+    <button type="button" data-tab="findings" class="active">Findings</button>
+    <button type="button" data-tab="circuits">Circuits</button>
+    <button type="button" data-tab="streams">Streams</button>
+    <button type="button" data-tab="guards">Guards</button>
+    <button type="button" data-tab="search">Search</button>
+    <button type="button" data-tab="debug">Debug</button>
+  </nav>
+  <main>
+    <section data-panel="findings">
+      <p id="summary"></p>
+      <div id="findings"></div>
+    </section>
+    <section data-panel="circuits" hidden>
+      <div id="circuits"></div>
+    </section>
+    <section data-panel="streams" hidden>
+      <div id="streams"></div>
+    </section>
+    <section data-panel="guards" hidden>
+      <div id="guards"></div>
+    </section>
+    <section data-panel="search" hidden>
+      <form id="search-form">
+        <label for="query">Nickname or fingerprint</label>
+        <input id="query" name="q" required>
+        <button type="submit">Search</button>
+      </form>
+      <div id="search-result"></div>
+    </section>
+    <section data-panel="debug" hidden>
+      <div class="row">
+        <button type="button" id="load-debug">Refresh</button>
+        <button type="button" data-signal="NEWNYM">New identity</button>
+        <button type="button" data-signal="RELOAD">Reload config</button>
+        <button type="button" data-signal="CLEARDNSCACHE">Clear DNS cache</button>
+      </div>
+      <form id="close-form" class="row">
+        <label for="circuit-id">Close circuit</label>
+        <input id="circuit-id" inputmode="numeric" pattern="[0-9]+">
+        <button type="submit">Close</button>
+      </form>
+      <form id="events-form" class="row">
+        <label for="event-seconds">Events</label>
+        <input id="event-seconds" type="number" min="1" max="60" value="5">
+        <input id="event-types" value="NOTICE,WARN,ERR">
+        <button type="submit">Read</button>
+      </form>
+      <div id="debug"></div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
 </body>
 </html>

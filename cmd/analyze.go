@@ -1,186 +1,206 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
+	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/afterdarksys/torlook/internal/config"
+
+	"github.com/afterdarksys/torlook/internal/analyze"
 	"github.com/afterdarksys/torlook/internal/tor"
 )
 
+func init() {
+	rootCmd.AddCommand(analyzeCmd)
+	analyzeCmd.AddCommand(circuitsCmd, streamsCmd, guardsCmd, configCmd, statusCmd)
+	circuitsCmd.Flags().BoolP("verbose", "v", false, "print every hop")
+	streamsCmd.Flags().BoolP("verbose", "v", false, "print stream fields")
+}
+
 var analyzeCmd = &cobra.Command{
 	Use:   "analyze",
-	Short: "Analyze Tor configuration for security issues",
-	Long: `Analyze the running Tor instance for potential security vulnerabilities,
-configuration issues, and suspicious patterns.`,
+	Short: "Report findings from the local Tor",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctrl, err := connect()
+		if err != nil {
+			return err
+		}
+		defer ctrl.Close()
+		snap, err := analyze.Collect(ctrl)
+		if err != nil {
+			return err
+		}
+		printReport(analyze.Inspect(snap, time.Now()))
+		return nil
+	},
 }
 
 var circuitsCmd = &cobra.Command{
 	Use:   "circuits",
-	Short: "Analyze active Tor circuits",
-	Run:   analyzeCircuits,
+	Short: "List circuits",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctrl, err := connect()
+		if err != nil {
+			return err
+		}
+		defer ctrl.Close()
+		circuits, err := ctrl.GetCircuits()
+		if err != nil {
+			return err
+		}
+		verbose, _ := cmd.Flags().GetBool("verbose")
+		if len(circuits) == 0 {
+			fmt.Println("no circuits")
+			return nil
+		}
+		fmt.Printf("%d circuits\n", len(circuits))
+		now := time.Now()
+		for _, c := range circuits {
+			hops := len(c.Hops)
+			fmt.Printf("%s %s purpose=%s hops=%d\n", c.ID, c.Status, empty(c.Purpose), hops)
+			if verbose {
+				for i, h := range c.Hops {
+					fmt.Printf("  %d %s %s\n", i+1, h.Fingerprint, h.Nickname)
+				}
+			}
+			for _, n := range analyze.CircuitNotes(c, now) {
+				fmt.Printf("  %s %s\n", n.Severity, n.Detail)
+			}
+		}
+		return nil
+	},
+}
+
+var streamsCmd = &cobra.Command{
+	Use:   "streams",
+	Short: "List streams",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctrl, err := connect()
+		if err != nil {
+			return err
+		}
+		defer ctrl.Close()
+		streams, err := ctrl.GetStreams()
+		if err != nil {
+			return err
+		}
+		verbose, _ := cmd.Flags().GetBool("verbose")
+		if len(streams) == 0 {
+			fmt.Println("no streams")
+			return nil
+		}
+		fmt.Printf("%d streams\n", len(streams))
+		for _, s := range streams {
+			fmt.Printf("%s %s circuit=%s %s:%s purpose=%s\n", s.ID, s.Status, empty(s.CircuitID), empty(s.Target), empty(s.TargetPort), empty(s.Purpose))
+			if verbose && s.SourceAddr != "" {
+				fmt.Printf("  source %s\n", s.SourceAddr)
+			}
+			for _, n := range analyze.StreamNotes(s) {
+				fmt.Printf("  %s %s\n", n.Severity, n.Detail)
+			}
+		}
+		return nil
+	},
 }
 
 var guardsCmd = &cobra.Command{
 	Use:   "guards",
-	Short: "Analyze guard nodes",
-	Run:   analyzeGuards,
+	Short: "List entry guards",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctrl, err := connect()
+		if err != nil {
+			return err
+		}
+		defer ctrl.Close()
+		snap, err := analyze.Collect(ctrl)
+		if err != nil {
+			return err
+		}
+		if len(snap.Guards) == 0 {
+			fmt.Println("no guards")
+			return nil
+		}
+		fmt.Printf("%d guards\n", len(snap.Guards))
+		for _, g := range snap.Guards {
+			fmt.Printf("%s %s consensus=%s flags=%s status=%s\n",
+				empty(g.Fingerprint), empty(g.Nickname), empty(g.Consensus),
+				strings.Join(g.Flags, ","), strings.Join(g.Status, ","))
+		}
+		return nil
+	},
+}
+
+var configCmd = &cobra.Command{
+	Use:   "config",
+	Short: "Show allowlisted Tor config",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctrl, err := connect()
+		if err != nil {
+			return err
+		}
+		defer ctrl.Close()
+		for _, key := range tor.StandardConf {
+			val, err := ctrl.Conf(key)
+			if err != nil {
+				fmt.Printf("%s error: %v\n", key, err)
+				continue
+			}
+			if val == "" {
+				fmt.Printf("%s=\n", key)
+				continue
+			}
+			fmt.Printf("%s=%s\n", key, strings.ReplaceAll(val, "\n", "\n  "))
+		}
+		return nil
+	},
 }
 
 var statusCmd = &cobra.Command{
 	Use:   "status",
-	Short: "Check Tor status",
-	Run:   checkStatus,
+	Short: "Show version, bootstrap, and traffic",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctrl, err := connect()
+		if err != nil {
+			return err
+		}
+		defer ctrl.Close()
+		version, err := ctrl.GetVersion()
+		if err != nil {
+			return err
+		}
+		progress, tag, summary, err := ctrl.Bootstrap()
+		if err != nil {
+			return err
+		}
+		read, written, uptime, dormant, err := ctrl.Traffic()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("version %s\n", version)
+		fmt.Printf("auth %s\n", empty(ctrl.AuthMethod()))
+		fmt.Printf("bootstrap %d %s %s\n", progress, tag, summary)
+		fmt.Printf("read %d written %d uptime %ds dormant %t\n", read, written, uptime, dormant)
+		return nil
+	},
 }
 
-func init() {
-	rootCmd.AddCommand(analyzeCmd)
-
-	analyzeCmd.AddCommand(circuitsCmd)
-	analyzeCmd.AddCommand(guardsCmd)
-	analyzeCmd.AddCommand(statusCmd)
-
-	circuitsCmd.Flags().BoolP("verbose", "v", false, "Verbose output")
-	guardsCmd.Flags().BoolP("verbose", "v", false, "Verbose output")
-}
-
-func analyzeCircuits(cmd *cobra.Command, args []string) {
-	cfg, err := config.ResolveConfig()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-		os.Exit(1)
-	}
-
-	ctrl := tor.New(cfg.Tor.ControlHost, cfg.Tor.ControlPort, cfg.Tor.Password)
-	if err := ctrl.Connect(); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to connect to Tor: %v\n", err)
-		os.Exit(1)
-	}
-	defer ctrl.Close()
-
-	circuits, err := ctrl.GetCircuits()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to get circuits: %v\n", err)
-		os.Exit(1)
-	}
-
-	verbose, _ := cmd.Flags().GetBool("verbose")
-
-	if len(circuits) == 0 {
-		fmt.Println("No active circuits found")
+func printReport(rep analyze.Report) {
+	fmt.Printf("level %s  score %d  circuits %d  streams %d  guards %d  bootstrap %d\n",
+		rep.Level, rep.Score, rep.Circuits, rep.Streams, rep.Guards, rep.Bootstrap)
+	if len(rep.Findings) == 0 {
+		fmt.Println("no findings")
 		return
 	}
-
-	fmt.Printf("Found %d active circuit(s)\n\n", len(circuits))
-
-	for i, circuit := range circuits {
-		fmt.Printf("Circuit %d:\n", i+1)
-		fmt.Printf("  ID:       %s\n", circuit.ID)
-		fmt.Printf("  Status:   %s\n", circuit.Status)
-		fmt.Printf("  Hops:     %d\n", len(circuit.Path))
-
-		if verbose {
-			fmt.Printf("  Path:\n")
-			for j, node := range circuit.Path {
-				fmt.Printf("    [%d] %s\n", j+1, node)
-			}
-		}
-
-		// Security analysis
-		if len(circuit.Path) < 3 {
-			fmt.Printf("  ⚠️  WARNING: Circuit has less than 3 hops (current: %d)\n", len(circuit.Path))
-		}
-
-		fmt.Println()
+	for _, f := range rep.Findings {
+		fmt.Printf("%-6s %-22s %s\n", f.Severity, f.ID, f.Subject)
+		fmt.Printf("  %s\n", f.Detail)
 	}
 }
 
-func analyzeGuards(cmd *cobra.Command, args []string) {
-	cfg, err := config.ResolveConfig()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-		os.Exit(1)
+func empty(s string) string {
+	if s == "" {
+		return "-"
 	}
-
-	ctrl := tor.New(cfg.Tor.ControlHost, cfg.Tor.ControlPort, cfg.Tor.Password)
-	if err := ctrl.Connect(); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to connect to Tor: %v\n", err)
-		os.Exit(1)
-	}
-	defer ctrl.Close()
-
-	guards, err := ctrl.GetGuards()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to get guards: %v\n", err)
-		os.Exit(1)
-	}
-
-	verbose, _ := cmd.Flags().GetBool("verbose")
-
-	if len(guards) == 0 {
-		fmt.Println("No guard nodes found")
-		return
-	}
-
-	fmt.Printf("Found %d guard node(s)\n\n", len(guards))
-
-	for i, guard := range guards {
-		fmt.Printf("Guard %d:\n", i+1)
-		fmt.Printf("  Fingerprint: %s\n", guard.Fingerprint)
-		fmt.Printf("  Nickname:    %s\n", guard.Nickname)
-
-		if verbose && len(guard.Status) > 0 {
-			fmt.Printf("  Status:\n")
-			for _, status := range guard.Status {
-				fmt.Printf("    - %s\n", status)
-			}
-		}
-
-		// Security analysis
-		for _, status := range guard.Status {
-			if status == "Retired" || status == "Unmaintained" {
-				fmt.Printf("  ⚠️  WARNING: Guard is %s\n", status)
-			}
-		}
-
-		fmt.Println()
-	}
-
-	// Summary analysis
-	fmt.Println("Guard Analysis Summary:")
-	fmt.Printf("  Total guards: %d\n", len(guards))
-}
-
-func checkStatus(cmd *cobra.Command, args []string) {
-	cfg, err := config.ResolveConfig()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
-		os.Exit(1)
-	}
-
-	ctrl := tor.New(cfg.Tor.ControlHost, cfg.Tor.ControlPort, cfg.Tor.Password)
-	if err := ctrl.Connect(); err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to connect to Tor: %v\n", err)
-		os.Exit(1)
-	}
-	defer ctrl.Close()
-
-	status, err := ctrl.GetStatus()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to get status: %v\n", err)
-		os.Exit(1)
-	}
-
-	version, _ := ctrl.GetVersion()
-
-	fmt.Println("Tor Status:")
-	fmt.Printf("  Version: %s\n", version)
-	fmt.Println()
-
-	// Pretty print status
-	statusJSON, _ := json.MarshalIndent(status, "  ", "  ")
-	fmt.Println("  Status Details:")
-	fmt.Println(string(statusJSON))
+	return s
 }

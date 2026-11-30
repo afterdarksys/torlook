@@ -6,52 +6,53 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+
 	"github.com/afterdarksys/torlook/internal/config"
 	"github.com/afterdarksys/torlook/internal/server"
 )
 
 var serverCmd = &cobra.Command{
 	Use:   "server",
-	Short: "Start the TorLook HTTP API server",
-	Long: `Start the HTTP API server that provides REST endpoints for
-visualizing Tor circuit data, security analysis, and debugging
-information. The server serves both API endpoints and a web interface.
-
-Configure Tor connection settings and API authentication through
-configuration files or environment variables.`,
-	Run: startServer,
+	Short: "Serve the local HTTP console",
+	Run:   startServer,
 }
 
 func init() {
 	rootCmd.AddCommand(serverCmd)
-
-	serverCmd.Flags().String("host", "127.0.0.1", "Server host to bind to")
-	serverCmd.Flags().Int("port", 8080, "Server port to bind to")
-	serverCmd.Flags().String("api-key", "", "API key for authentication (can be a comma-separated list of keys)")
-
-	viper.BindPFlag("server.host", serverCmd.Flags().Lookup("host"))
-	viper.BindPFlag("server.port", serverCmd.Flags().Lookup("port"))
-	viper.BindPFlag("auth.api_keys", serverCmd.Flags().Lookup("api-key"))
+	serverCmd.Flags().String("host", "127.0.0.1", "address to listen on")
+	serverCmd.Flags().Int("port", 8080, "port to listen on")
+	serverCmd.Flags().String("api-key", "", "API key, or a comma-separated list")
 }
 
 func startServer(cmd *cobra.Command, args []string) {
-	// Load configuration
+	if cmd.Flags().Changed("host") {
+		v, _ := cmd.Flags().GetString("host")
+		viper.Set("server.host", v)
+	}
+	if cmd.Flags().Changed("port") {
+		v, _ := cmd.Flags().GetInt("port")
+		viper.Set("server.port", v)
+	}
+	if cmd.Flags().Changed("api-key") {
+		v, _ := cmd.Flags().GetString("api-key")
+		viper.Set("auth.api_keys", v)
+	}
+
 	cfg, err := config.ResolveConfig()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+	if err := cfg.ValidateForServer(); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
 
-	fmt.Printf("Starting TorLook server on http://%s:%d\n", cfg.Server.Host, cfg.Server.Port)
-	fmt.Printf("API documentation will be available at http://%s:%d/api\n", cfg.Server.Host, cfg.Server.Port)
-
-	// Create and start server
+	fmt.Printf("listening on http://%s:%d\n", cfg.Server.Host, cfg.Server.Port)
 	srv := server.New(cfg)
 	if err := srv.Start(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error starting server: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-
-	// Wait for interrupt signal
 	srv.WaitForShutdown()
 }

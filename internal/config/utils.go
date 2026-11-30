@@ -9,24 +9,10 @@ import (
 
 // ResolveConfig loads and returns the configuration with special handling for viper values
 func ResolveConfig() (*Config, error) {
-	// Handle comma-separated API keys from CLI
-	if viper.IsSet("auth.api_keys") {
-		keysStr := viper.GetString("auth.api_keys")
-		if strings.Contains(keysStr, ",") {
-			keys := strings.Split(keysStr, ",")
-			trimmedKeys := make([]string, 0, len(keys))
-			
-			for _, key := range keys {
-				trimmed := strings.TrimSpace(key)
-				if trimmed != "" {
-					trimmedKeys = append(trimmedKeys, trimmed)
-				}
-			}
-			
-			if len(trimmedKeys) > 0 {
-				viper.Set("auth.api_keys", trimmedKeys)
-			}
-		}
+	// A flag or env var arrives as one string. A YAML list is left alone.
+	switch v := viper.Get("auth.api_keys").(type) {
+	case string:
+		viper.Set("auth.api_keys", splitKeys(v))
 	}
 
 	// Load the configuration
@@ -41,4 +27,16 @@ func ResolveConfig() (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+func splitKeys(s string) []string {
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }

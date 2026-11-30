@@ -6,23 +6,30 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+
 	"github.com/afterdarksys/torlook/internal/api"
+	"github.com/afterdarksys/torlook/internal/auth"
 	"github.com/afterdarksys/torlook/internal/config"
 	"github.com/afterdarksys/torlook/internal/tor"
 )
 
+// Threats: the HTTP listener rejects a missing, empty, or unknown API key.
+// Comparison is auth.Match. A query-string key is ignored. The only
+// unauthenticated routes are GET /health, GET /, and GET /static/*.
+// This middleware does not authenticate the Tor control port.
+
 type Server struct {
 	httpAddr string
-	torHost  string
-	torPort  int
-	torPass  string
+	tor      tor.Options
 	apiKeys  []string
+	webDir   string
 	router   *gin.Engine
 	server   *http.Server
-	torCtrl  *tor.Controller
 }
 
 func New(cfg *config.Config) *Server {
@@ -30,189 +37,132 @@ func New(cfg *config.Config) *Server {
 	router := gin.New()
 	router.Use(gin.Recovery())
 
+	timeout := time.Duration(cfg.Tor.ConnectTimeout) * time.Second
 	s := &Server{
 		httpAddr: fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
-		torHost:  cfg.Tor.ControlHost,
-		torPort:  cfg.Tor.ControlPort,
-		torPass:  cfg.Tor.Password,
-		apiKeys:  cfg.Auth.APIKeys,
-		router:   router,
-		torCtrl:  tor.New(cfg.Tor.ControlHost, cfg.Tor.ControlPort, cfg.Tor.Password),
+		tor: tor.Options{
+			Host:        cfg.Tor.ControlHost,
+			Port:        cfg.Tor.ControlPort,
+			Password:    cfg.Tor.Password,
+			CookieFile:  cfg.Tor.CookiePath(),
+			DialTimeout: timeout,
+		},
+		apiKeys: cfg.Auth.APIKeys,
+		webDir:  webDir(),
+		router:  router,
 	}
-
-	s.setupMiddleware()
+	s.router.Use(s.authMiddleware())
 	s.setupRoutes()
-
 	return s
 }
 
-// setupMiddleware configures the middleware for the server
-func (s *Server) setupMiddleware() {
-	// API key authentication middleware
-	s.router.Use(s.authMiddleware())
-	
-	// CORS middleware (for browser interface)
-	s.router.Use(s.corsMiddleware())
-}
-
-// authMiddleware validates API keys
 func (s *Server) authMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Allow OPTIONS for preflight requests
-		if c.Request.Method == "OPTIONS" {
-			c.AbortWithStatus(http.StatusNoContent)
+		if c.Request.Method == http.MethodGet && publicPath(c.Request.URL.Path) {
+			c.Next()
 			return
 		}
-
-		// Check for API key in header
-		apiKey := c.GetHeader("X-API-Key")
-		if apiKey == "" {
-			// Check for API key in query parameter
-			apiKey = c.Query("api_key")
-		}
-
-		if apiKey == "" {
-			c.JSON(http.StatusUnauthorized, api.ErrorResponse{
-				Success: false,
-				Error:   "API key required",
-				Code:    "AUTH_REQUIRED",
-			})
+		if !auth.Match(c.GetHeader("X-API-Key"), s.apiKeys) {
+			c.JSON(http.StatusUnauthorized, api.ErrorResponse{Error: "unauthorized"})
 			c.Abort()
 			return
 		}
-
-		// Validate API key
-		valid := false
-		for _, validKey := range s.apiKeys {
-			if apiKey == validKey {
-				valid = true
-				break
-			}
-		}
-
-		if !valid {
-			c.JSON(http.StatusUnauthorized, api.ErrorResponse{
-				Success: false,
-				Error:   "Invalid API key",
-				Code:    "AUTH_INVALID",
-			})
-			c.Abort()
-			return
-		}
-
 		c.Next()
 	}
 }
 
-// corsMiddleware handles CORS for web interface
-func (s *Server) corsMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		origin := c.Request.Header.Get("Origin")
-		
-		// Allow all origins in development, restrict in production
-		c.Header("Access-Control-Allow-Origin", "*")
-		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
-		c.Header("Access-Control-Max-Age", "86400")
-
-		if origin != "" {
-			c.Set("origin", origin)
-		}
-
-		c.Next()
-	}
+func publicPath(path string) bool {
+	return path == "/health" || path == "/" || path == "/static" || strings.HasPrefix(path, "/static/")
 }
 
-// setupRoutes configures API routes
 func (s *Server) setupRoutes() {
-	v1 := s.router.Group("/api/v1")
-	{
-		// Health check (no auth required for health check)
-		s.router.GET("/health", s.healthCheck)
-		
-		// Tor endpoints
-		v1.GET("/circuits", s.getCircuits)
-		v1.GET("/streams", s.getStreams)
-		v1.GET("/guards", s.getGuards)
-		v1.GET("/status", s.getStatus)
-		v1.GET("/version", s.getVersion)
-		
-		// Analysis endpoints
-		v1.GET("/analyze", s.analyze)
-		
-		// Management endpoints
-		v1.POST("/reload", s.reloadConfig)
-		v1.POST("/rotate", s.rotateIdentity)
-		v1.POST("/circuits/:id/close", s.closeCircuit)
-	}
+	s.router.GET("/health", s.healthCheck)
+	s.router.StaticFile("/", filepath.Join(s.webDir, "index.html"))
+	s.router.Static("/static", filepath.Join(s.webDir, "static"))
 
-	// Root endpoint that serves a simple web UI
-	s.router.StaticFile("/", "./web/index.html")
-	s.router.Static("/static", "./web/static")
+	v1 := s.router.Group("/api/v1")
+	v1.GET("/circuits", s.getCircuits)
+	v1.GET("/streams", s.getStreams)
+	v1.GET("/guards", s.getGuards)
+	v1.GET("/status", s.getStatus)
+	v1.GET("/version", s.getVersion)
+	v1.GET("/analyze", s.analyze)
+	v1.GET("/findings", s.analyze)
+	v1.GET("/search", s.search)
+	v1.GET("/bootstrap", s.bootstrap)
+	v1.GET("/listeners", s.listeners)
+	v1.GET("/orconns", s.orconns)
+	v1.GET("/traffic", s.traffic)
+	v1.GET("/mappings", s.mappings)
+	v1.GET("/config", s.getConfig)
+	v1.GET("/info", s.getInfo)
+	v1.GET("/events", s.events)
+	v1.POST("/reload", s.reload)
+	v1.POST("/rotate", s.rotate)
+	v1.POST("/signal", s.signal)
+	v1.POST("/circuits/:id/close", s.closeCircuit)
 }
 
-// Start starts the HTTP server
 func (s *Server) Start() error {
-	// Create server
 	s.server = &http.Server{
-		Addr:    s.httpAddr,
-		Handler: s.router,
+		Addr:              s.httpAddr,
+		Handler:           s.router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      70 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
-
-	// Start server in goroutine
 	go func() {
-		// Test Tor connection on startup
-		if err := s.testTorConnection(); err != nil {
-			fmt.Printf("Warning: Could not connect to Tor: %v\n", err)
+		ctrl := tor.New(s.tor)
+		if err := ctrl.Connect(); err != nil {
+			fmt.Printf("tor control: %v\n", err)
 		} else {
-			fmt.Println("Successfully connected to Tor")
+			fmt.Printf("tor control: %s via %s\n", netAddr(s.tor), ctrl.AuthMethod())
+			ctrl.Close()
 		}
-
-		fmt.Printf("Starting TorLook API server on %s\n", s.httpAddr)
 		if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			fmt.Printf("Error starting server: %v\n", err)
+			fmt.Printf("http: %v\n", err)
 		}
 	}()
-
 	return nil
 }
 
-// Shutdown gracefully shuts down the server
 func (s *Server) Shutdown(ctx context.Context) error {
-	fmt.Println("Shutting down server...")
-	
-	// Close Tor connection
-	if s.torCtrl != nil {
-		s.torCtrl.Close()
+	if s.server == nil {
+		return nil
 	}
-
-	// Shutdown HTTP server
 	return s.server.Shutdown(ctx)
 }
 
-// WaitForShutdown waits for interrupt signal
 func (s *Server) WaitForShutdown() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt)
 	<-quit
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
 	if err := s.Shutdown(ctx); err != nil {
-		fmt.Printf("Error during shutdown: %v\n", err)
+		fmt.Printf("shutdown: %v\n", err)
 	}
-
-	fmt.Println("Server shutdown complete")
 }
 
-// testTorConnection tests connection to Tor
-func (s *Server) testTorConnection() error {
-	if err := s.torCtrl.Connect(); err != nil {
-		return err
+func netAddr(opts tor.Options) string {
+	host := opts.Host
+	if host == "" {
+		host = "127.0.0.1"
 	}
-	defer s.torCtrl.Close()
-	
-	_, err := s.torCtrl.GetVersion()
-	return err
+	return fmt.Sprintf("%s:%d", host, opts.Port)
+}
+
+func webDir() string {
+	if st, err := os.Stat("web/index.html"); err == nil && !st.IsDir() {
+		return "web"
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		dir := filepath.Join(filepath.Dir(exe), "web")
+		if st, err := os.Stat(filepath.Join(dir, "index.html")); err == nil && !st.IsDir() {
+			return dir
+		}
+	}
+	return "web"
 }

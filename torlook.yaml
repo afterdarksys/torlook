@@ -1,5 +1,7 @@
-# TorLook Configuration File
-# Place this file at ~/.config/torlook/config.yaml or as ~/.torlook.yaml
+# Local Tor control-port inspector.
+# Search order: ./torlook.yaml, ./config/torlook.yaml, ~/.torlook.yaml,
+# ~/.config/torlook/config.yaml, /etc/torlook.yaml.
+# TORLOOK_TOR_CONTROL_PORT and the other TORLOOK_* variables override this file.
 
 server:
   host: "127.0.0.1"
@@ -8,15 +10,19 @@ server:
 tor:
   control_host: "127.0.0.1"
   control_port: 9051
-  password: ""  # Leave empty if no password
+  password: ""
+  # Used only when password is empty. If this is also empty and
+  # data_directory is set, the cookie is data_directory/control_auth_cookie.
+  cookie_file: ""
   socks_port: 9050
   data_directory: ""
-  connect_timeout: 30
+  connect_timeout: 10
 
 auth:
   api_keys:
-    - "your-api-key-here"  # Replace with secure API key
-    - "another-key-here"   # You can have multiple keys
+    - "your-api-key-here"
+    - "another-key-here"
 
+# Unused. Left so older files still load.
 database:
   path: "./torlook.db"

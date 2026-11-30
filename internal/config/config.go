@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
@@ -22,12 +23,13 @@ type ServerConfig struct {
 }
 
 type TorConfig struct {
-	ControlHost     string `mapstructure:"control_host" yaml:"control_host"`
-	ControlPort     int    `mapstructure:"control_port" yaml:"control_port"`
-	Password        string `mapstructure:"password" yaml:"password"`
-	SocksPort       int    `mapstructure:"socks_port" yaml:"socks_port"`
-	DataDirectory   string `mapstructure:"data_directory" yaml:"data_directory"`
-	ConnectTimeout  int    `mapstructure:"connect_timeout" yaml:"connect_timeout"`
+	ControlHost    string `mapstructure:"control_host" yaml:"control_host"`
+	ControlPort    int    `mapstructure:"control_port" yaml:"control_port"`
+	Password       string `mapstructure:"password" yaml:"password"`
+	CookieFile     string `mapstructure:"cookie_file" yaml:"cookie_file"`
+	SocksPort      int    `mapstructure:"socks_port" yaml:"socks_port"`
+	DataDirectory  string `mapstructure:"data_directory" yaml:"data_directory"`
+	ConnectTimeout int    `mapstructure:"connect_timeout" yaml:"connect_timeout"`
 }
 
 type AuthConfig struct {
@@ -65,7 +67,7 @@ func Load(configFile string) (*Config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to get home directory: %w", err)
 		}
-		
+
 		// Search for config file in standard locations
 		configPaths := []string{
 			"./torlook.yaml",
@@ -74,7 +76,7 @@ func Load(configFile string) (*Config, error) {
 			filepath.Join(home, ".config", "torlook", "config.yaml"),
 			"/etc/torlook.yaml",
 		}
-		
+
 		for _, configPath := range configPaths {
 			viper.SetConfigFile(configPath)
 			if err := viper.ReadInConfig(); err == nil {
@@ -88,7 +90,6 @@ func Load(configFile string) (*Config, error) {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
 
-	// Validate config
 	if err := config.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
@@ -96,21 +97,52 @@ func Load(configFile string) (*Config, error) {
 	return &config, nil
 }
 
-// Validate validates the configuration
+// CookiePath is the control-auth cookie to use when no password is set.
+// A configured cookie file is returned as given. Otherwise, when
+// DataDirectory is set, the path is DataDirectory/control_auth_cookie.
+// Nothing else on disk is searched.
+func (t TorConfig) CookiePath() string {
+	if t.Password != "" {
+		return ""
+	}
+	if t.CookieFile != "" {
+		return t.CookieFile
+	}
+	if t.DataDirectory != "" {
+		return filepath.Join(t.DataDirectory, "control_auth_cookie")
+	}
+	return ""
+}
+
+// Validate checks ports and rejects a password or path that contains a newline.
+// It does not require an API key. The server calls ValidateForServer.
 func (c *Config) Validate() error {
 	if c.Tor.ControlPort <= 0 || c.Tor.ControlPort > 65535 {
 		return fmt.Errorf("invalid tor control port: %d", c.Tor.ControlPort)
 	}
-	
 	if c.Server.Port <= 0 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid server port: %d", c.Server.Port)
 	}
-	
-	if len(c.Auth.APIKeys) == 0 {
-		return fmt.Errorf("at least one API key must be configured")
+	if strings.ContainsAny(c.Tor.Password, "\r\n") {
+		return fmt.Errorf("tor control password contains a newline")
 	}
-	
+	if strings.ContainsAny(c.Tor.CookieFile, "\r\n") || strings.ContainsAny(c.Tor.DataDirectory, "\r\n") {
+		return fmt.Errorf("tor path contains a newline")
+	}
 	return nil
+}
+
+// ValidateForServer requires at least one non-empty API key.
+func (c *Config) ValidateForServer() error {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	for _, key := range c.Auth.APIKeys {
+		if strings.TrimSpace(key) != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("at least one API key is required")
 }
 
 // Save saves the configuration to a YAML file
@@ -119,10 +151,10 @@ func (c *Config) Save(configFile string) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
-	
+
 	if err := os.WriteFile(configFile, data, 0600); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
 	}
-	
+
 	return nil
 }

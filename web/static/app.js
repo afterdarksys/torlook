@@ -1,204 +1,336 @@
-document.addEventListener('DOMContentLoaded', () => {
-    // API Configuration
-    let apiKey = localStorage.getItem('torlook_apikey') || '';
-    const API_BASE = '/api/v1';
+const keyInput = document.querySelector("#api-key");
+keyInput.value = sessionStorage.getItem("torlook-key") || "";
 
-    // UI Elements
-    const apiKeyInput = document.getElementById('apikey-input');
-    const saveKeyBtn = document.getElementById('save-key-btn');
-    const torStatusDot = document.getElementById('tor-status-dot');
-    const torStatusText = document.getElementById('tor-status-text');
-    const refreshBtn = document.getElementById('refresh-btn');
-    
-    // Values
-    const kpiRiskScore = document.getElementById('kpi-risk-score');
-    const kpiRiskLevel = document.getElementById('kpi-risk-level');
-    const kpiCircuits = document.getElementById('kpi-circuits');
-    const kpiGuards = document.getElementById('kpi-guards');
-    const circuitsTbody = document.getElementById('circuits-tbody');
-    const guardsTbody = document.getElementById('guards-tbody');
-    const streamsTbody = document.getElementById('streams-tbody');
-    const recsList = document.getElementById('recommendations-list');
-    const toast = document.getElementById('error-toast');
-
-    // Init API Key if exists
-    if (apiKey) {
-        apiKeyInput.value = '*'.repeat(8);
-        fetchData();
-    } else {
-        showError("Please enter your API Key to connect.");
-        torStatusDot.className = 'pulse offline';
-        torStatusText.textContent = 'Auth Required';
-    }
-
-    // Save API Key
-    saveKeyBtn.addEventListener('click', () => {
-        const val = apiKeyInput.value.trim();
-        if (val && !val.includes('*')) {
-            apiKey = val;
-            localStorage.setItem('torlook_apikey', apiKey);
-            apiKeyInput.value = '*'.repeat(8);
-            fetchData();
-        }
-    });
-
-    refreshBtn.addEventListener('click', fetchData);
-
-    function getHeaders() {
-        return { 'X-API-Key': apiKey };
-    }
-
-    function showError(msg) {
-        toast.textContent = msg;
-        toast.classList.remove('hidden');
-        setTimeout(() => toast.classList.add('hidden'), 5000);
-    }
-
-    async function checkHealth() {
-        try {
-            const res = await fetch('/health');
-            const data = await res.json();
-            if (data.status === 'healthy' && data.TorConn) {
-                torStatusDot.className = 'pulse online';
-                torStatusText.textContent = `Connected (Tor ${data.version})`;
-                return true;
-            }
-        } catch (e) {
-            torStatusDot.className = 'pulse offline';
-            torStatusText.textContent = 'Disconnected';
-        }
-        return false;
-    }
-
-    async function fetchAnalysis() {
-        try {
-            const res = await fetch(`${API_BASE}/analyze`, { headers: getHeaders() });
-            if (res.status === 401) throw new Error("Unauthorized. Invalid API Key.");
-            const data = await res.json();
-            
-            if (data.success && data.analysis) {
-                const a = data.analysis;
-                kpiRiskScore.textContent = a.risk_score.toFixed(1);
-                kpiRiskLevel.textContent = a.overall_risk;
-                
-                // Colorizing risk score
-                kpiRiskScore.className = 'kpi-value';
-                if (a.risk_score > 7) kpiRiskScore.classList.add('danger');
-                else if (a.risk_score > 4) kpiRiskScore.classList.add('warning');
-                else kpiRiskScore.classList.add('safe');
-
-                // Recs
-                if (a.recommendations && a.recommendations.length > 0) {
-                    recsList.innerHTML = a.recommendations.map(r => `<li>${r}</li>`).join('');
-                } else {
-                    recsList.innerHTML = `<li>System appears sound based on current heuristics.</li>`;
-                }
-
-                // Sub-analyses
-                if (a.circuit_analysis) kpiCircuits.textContent = a.circuit_analysis.total_circuits;
-                if (a.guard_analysis) kpiGuards.textContent = a.guard_analysis.total_guards;
-            }
-        } catch (e) {
-            showError(e.message);
-        }
-    }
-
-    async function fetchCircuits() {
-        try {
-            const res = await fetch(`${API_BASE}/circuits`, { headers: getHeaders() });
-            const data = await res.json();
-            if (data.success && data.circuits) {
-                if (data.circuits.length === 0) {
-                    circuitsTbody.innerHTML = `<tr><td colspan="6" class="text-center">No active circuits.</td></tr>`;
-                    return;
-                }
-                
-                circuitsTbody.innerHTML = data.circuits.map(c => {
-                    const flagsHTML = (c.security_issues || []).map(iss => `<span class="tag-warning">${iss}</span>`).join(' ');
-                    return `
-                        <tr>
-                            <td>${c.id}</td>
-                            <td>${c.status}</td>
-                            <td>${c.path ? c.path.length : 0}</td>
-                            <td>${c.purpose || 'N/A'}</td>
-                            <td>${c.time_created ? new Date(c.time_created).toLocaleTimeString() : 'N/A'}</td>
-                            <td>${flagsHTML || '-'}</td>
-                        </tr>
-                    `;
-                }).join('');
-            }
-        } catch (e) {
-            console.error(e);
-        }
-    }
-
-    async function fetchStreams() {
-        try {
-            const res = await fetch(`${API_BASE}/streams`, { headers: getHeaders() });
-            const data = await res.json();
-            if (data.success && data.streams) {
-                if (data.streams.length === 0) {
-                    streamsTbody.innerHTML = `<tr><td colspan="6" class="text-center">No active application streams.</td></tr>`;
-                    return;
-                }
-
-                streamsTbody.innerHTML = data.streams.map(s => {
-                    const flagsHTML = (s.security_issues || []).map(iss => `<span class="tag-warning">${iss}</span>`).join(' ');
-                    const targetHTML = s.target ? `${s.target}:${s.target_port}` : 'Unknown';
-                    return `
-                        <tr>
-                            <td>${s.id}</td>
-                            <td>${targetHTML}</td>
-                            <td>${s.status}</td>
-                            <td>${s.circuit_id || '-'}</td>
-                            <td>${s.source_addr || '-'}</td>
-                            <td>${flagsHTML || '-'}</td>
-                        </tr>
-                    `;
-                }).join('');
-            }
-        } catch (e) {
-            console.error(e);
-        }
-    }
-
-    async function fetchGuards() {
-        try {
-            const res = await fetch(`${API_BASE}/guards`, { headers: getHeaders() });
-            const data = await res.json();
-            if (data.success && data.guards) {
-                if (data.guards.length === 0) {
-                    guardsTbody.innerHTML = `<tr><td colspan="5" class="text-center">No guard nodes found.</td></tr>`;
-                    return;
-                }
-
-                guardsTbody.innerHTML = data.guards.map(g => {
-                    const risks = (g.security_risks || []).map(r => `<br><span class="tag-warning" style="margin-top:4px; display:inline-block">${r}</span>`).join('');
-                    return `
-                        <tr>
-                            <td><strong>${g.nickname}</strong></td>
-                            <td style="font-family: monospace; font-size: 0.85rem">${g.fingerprint.substring(0, 16)}...</td>
-                            <td>${g.ip || 'Unknown'}</td>
-                            <td>${g.first_seen ? new Date(g.first_seen).toLocaleDateString() : 'N/A'}</td>
-                            <td>${(g.status || []).join(', ')}${risks}</td>
-                        </tr>
-                    `;
-                }).join('');
-            }
-        } catch (e) {
-            console.error(e);
-        }
-    }
-
-    async function fetchData() {
-        const isHealthy = await checkHealth();
-        if (isHealthy && apiKey) {
-            await Promise.all([
-                fetchAnalysis(),
-                fetchCircuits(),
-                fetchGuards(),
-                fetchStreams()
-            ]);
-        }
-    }
+document.querySelector("#key-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  sessionStorage.setItem("torlook-key", keyInput.value.trim());
+  loadActive();
 });
+
+document.querySelectorAll("[data-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll("[data-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.panel !== btn.dataset.tab;
+    });
+    loadActive();
+  });
+});
+
+document.querySelector("#search-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  loadSearch();
+});
+
+document.querySelector("#load-debug").addEventListener("click", loadDebug);
+document.querySelectorAll("[data-signal]").forEach((btn) => {
+  btn.addEventListener("click", () => sendSignal(btn.dataset.signal));
+});
+document.querySelector("#close-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  closeCircuit();
+});
+document.querySelector("#events-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  loadEvents();
+});
+
+function apiKey() {
+  return sessionStorage.getItem("torlook-key") || "";
+}
+
+async function api(path, opts) {
+  const headers = Object.assign({}, opts && opts.headers);
+  if (apiKey()) headers["X-API-Key"] = apiKey();
+  const res = await fetch(path, Object.assign({}, opts, { headers: headers }));
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.success === false) {
+    throw new Error(body.error || ("HTTP " + res.status));
+  }
+  return body;
+}
+
+function clear(node) {
+  node.replaceChildren();
+}
+
+function el(tag, value, className) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.textContent = value == null ? "" : String(value);
+  return node;
+}
+
+function showError(node, err) {
+  clear(node);
+  node.appendChild(el("p", err.message || String(err), "error"));
+}
+
+function addTable(node, headers, rows) {
+  const table = document.createElement("table");
+  const head = document.createElement("tr");
+  headers.forEach((name) => head.appendChild(el("th", name)));
+  const thead = document.createElement("thead");
+  thead.appendChild(head);
+  table.appendChild(thead);
+  const body = document.createElement("tbody");
+  rows.forEach((row) => {
+    const tr = document.createElement("tr");
+    row.forEach((cell) => tr.appendChild(el("td", cell)));
+    body.appendChild(tr);
+  });
+  table.appendChild(body);
+  node.appendChild(table);
+}
+
+function activeTab() {
+  const btn = document.querySelector("[data-tab].active");
+  return btn ? btn.dataset.tab : "findings";
+}
+
+function loadActive() {
+  loadHealth();
+  const tab = activeTab();
+  if (tab === "findings") loadFindings();
+  if (tab === "circuits") loadCircuits();
+  if (tab === "streams") loadStreams();
+  if (tab === "guards") loadGuards();
+  if (tab === "debug") loadDebug();
+}
+
+async function loadHealth() {
+  const dot = document.querySelector("#tor-dot");
+  const label = document.querySelector("#tor-label");
+  try {
+    const res = await fetch("/health");
+    const data = await res.json();
+    if (data.tor_connected) {
+      dot.dataset.state = "up";
+      label.textContent = data.version || "connected";
+    } else {
+      dot.dataset.state = "down";
+      label.textContent = "control port down";
+    }
+  } catch (err) {
+    dot.dataset.state = "down";
+    label.textContent = "health check failed";
+  }
+}
+
+async function loadFindings() {
+  const node = document.querySelector("#findings");
+  const meta = document.querySelector("#summary");
+  try {
+    const data = await api("/api/v1/findings");
+    meta.textContent = [
+      "level " + data.level,
+      "score " + data.score,
+      "circuits " + data.circuits,
+      "streams " + data.streams,
+      "guards " + data.guards,
+      "bootstrap " + data.bootstrap
+    ].join("  ");
+    clear(node);
+    const findings = data.findings || [];
+    if (findings.length === 0) {
+      node.appendChild(el("p", "no findings"));
+      return;
+    }
+    findings.forEach((finding) => {
+      const article = document.createElement("article");
+      article.className = "finding " + (finding.severity || "info");
+      const head = document.createElement("header");
+      head.appendChild(el("span", finding.severity));
+      head.appendChild(el("span", finding.id));
+      head.appendChild(el("span", finding.subject));
+      article.appendChild(head);
+      article.appendChild(el("p", finding.detail));
+      node.appendChild(article);
+    });
+  } catch (err) {
+    meta.textContent = "";
+    showError(node, err);
+  }
+}
+
+async function loadCircuits() {
+  const node = document.querySelector("#circuits");
+  try {
+    const data = await api("/api/v1/circuits");
+    clear(node);
+    const circuits = data.circuits || [];
+    if (circuits.length === 0) {
+      node.appendChild(el("p", "no circuits"));
+      return;
+    }
+    addTable(node, ["id", "status", "purpose", "hops", "notes"], circuits.map((c) => [
+      c.id,
+      c.status,
+      c.purpose || "",
+      (c.hops || []).map((h) => h.nickname || h.fingerprint).join(", "),
+      (c.notes || []).join(" ")
+    ]));
+  } catch (err) {
+    showError(node, err);
+  }
+}
+
+async function loadStreams() {
+  const node = document.querySelector("#streams");
+  try {
+    const data = await api("/api/v1/streams");
+    clear(node);
+    const streams = data.streams || [];
+    if (streams.length === 0) {
+      node.appendChild(el("p", "no streams"));
+      return;
+    }
+    addTable(node, ["id", "status", "circuit", "target", "purpose", "notes"], streams.map((s) => [
+      s.id,
+      s.status,
+      s.circuit_id || "",
+      [s.target, s.target_port].filter(Boolean).join(":"),
+      s.purpose || "",
+      (s.notes || []).join(" ")
+    ]));
+  } catch (err) {
+    showError(node, err);
+  }
+}
+
+async function loadGuards() {
+  const node = document.querySelector("#guards");
+  try {
+    const data = await api("/api/v1/guards");
+    clear(node);
+    const guards = data.guards || [];
+    if (guards.length === 0) {
+      node.appendChild(el("p", "no guards"));
+      return;
+    }
+    addTable(node, ["nickname", "fingerprint", "consensus", "flags", "status"], guards.map((g) => [
+      g.nickname || "",
+      g.fingerprint || "",
+      g.consensus || "",
+      (g.flags || []).join(" "),
+      (g.status || []).join(" ")
+    ]));
+  } catch (err) {
+    showError(node, err);
+  }
+}
+
+async function loadSearch() {
+  const node = document.querySelector("#search-result");
+  const q = document.querySelector("#query").value.trim();
+  try {
+    const data = await api("/api/v1/search?q=" + encodeURIComponent(q));
+    clear(node);
+    addTable(node, ["field", "value"], [
+      ["nickname", data.nickname],
+      ["fingerprint", data.fingerprint],
+      ["address", (data.address || "") + ":" + data.orport],
+      ["flags", (data.flags || []).join(" ")],
+      ["published", data.published || ""],
+      ["bandwidth", data.bandwidth || ""]
+    ]);
+    if (data.raw) node.appendChild(el("pre", data.raw));
+  } catch (err) {
+    showError(node, err);
+  }
+}
+
+async function loadDebug() {
+  const node = document.querySelector("#debug");
+  clear(node);
+  await Promise.all([
+    section(node, "Bootstrap", "/api/v1/bootstrap", (data) => data.progress + " " + (data.tag || "") + " " + (data.summary || "")),
+    section(node, "Listeners", "/api/v1/listeners", (data) => formatListeners(data.listeners)),
+    section(node, "Traffic", "/api/v1/traffic", (data) => "read " + data.read + " written " + data.written + " uptime " + data.uptime + " dormant " + data.dormant),
+    section(node, "OR connections", "/api/v1/orconns", (data) => formatOR(data.orconns)),
+    section(node, "Config", "/api/v1/config", (data) => formatConfig(data.values))
+  ]);
+}
+
+async function section(node, title, path, format) {
+  const block = document.createElement("section");
+  block.appendChild(el("h2", title));
+  const body = document.createElement("div");
+  block.appendChild(body);
+  node.appendChild(block);
+  try {
+    const data = await api(path);
+    body.appendChild(el("pre", format(data)));
+  } catch (err) {
+    body.appendChild(el("p", err.message || String(err), "error"));
+  }
+}
+
+function formatListeners(groups) {
+  if (!groups) return "no listeners";
+  const lines = [];
+  Object.keys(groups).forEach((name) => {
+    lines.push(name + " " + (groups[name] || []).join(" "));
+  });
+  return lines.join("\n") || "no listeners";
+}
+
+function formatOR(conns) {
+  if (!conns || conns.length === 0) return "no or connections";
+  return conns.map((c) => [c.id, c.target, c.status].filter(Boolean).join(" ")).join("\n");
+}
+
+function formatConfig(values) {
+  if (!values) return "";
+  return Object.keys(values).map((key) => key + "=" + values[key]).join("\n");
+}
+
+async function loadEvents() {
+  const node = document.querySelector("#debug");
+  const seconds = document.querySelector("#event-seconds").value || "5";
+  const types = document.querySelector("#event-types").value || "NOTICE,WARN,ERR";
+  const block = document.createElement("section");
+  block.appendChild(el("h2", "Events"));
+  const body = document.createElement("div");
+  block.appendChild(body);
+  node.prepend(block);
+  body.appendChild(el("p", "reading events"));
+  try {
+    const data = await api("/api/v1/events?seconds=" + encodeURIComponent(seconds) + "&types=" + encodeURIComponent(types));
+    clear(body);
+    body.appendChild(el("pre", (data.lines || []).join("\n") || "no events"));
+  } catch (err) {
+    clear(body);
+    body.appendChild(el("p", err.message || String(err), "error"));
+  }
+}
+
+async function sendSignal(name) {
+  const node = document.querySelector("#debug");
+  try {
+    const data = await api("/api/v1/signal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name })
+    });
+    const p = el("p", "signal " + data.signal);
+    node.prepend(p);
+  } catch (err) {
+    const p = el("p", err.message || String(err), "error");
+    node.prepend(p);
+  }
+}
+
+async function closeCircuit() {
+  const id = document.querySelector("#circuit-id").value.trim();
+  const node = document.querySelector("#debug");
+  try {
+    await api("/api/v1/circuits/" + encodeURIComponent(id) + "/close", { method: "POST" });
+    node.prepend(el("p", "closed " + id));
+  } catch (err) {
+    node.prepend(el("p", err.message || String(err), "error"));
+  }
+}
+
+loadHealth();
+loadFindings();
